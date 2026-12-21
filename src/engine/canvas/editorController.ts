@@ -21,6 +21,7 @@ export interface CanvasCallbacks {
   onZoomChange: (zoom: number) => void;
   onCursorMove: (mmX: number, mmY: number) => void;
   onNotify: (msg: string) => void;
+  onEditElement?: (el: CanvasElement) => void;
 }
 
 export class EditorController {
@@ -161,12 +162,15 @@ export class EditorController {
   }
 
   fitToViewport(): void {
+    const cw = this.scrollWrap.clientWidth;
+    const ch = this.scrollWrap.clientHeight;
+    if (cw < 100 || ch < 120) return;
     const doc = this.store.state.document;
-    const isCompact = this.scrollWrap.clientWidth < 700;
+    const isCompact = cw < 700;
     const padX = isCompact ? 20 : 72;
-    const padY = isCompact ? 76 : 104;
-    const availW = Math.max(140, this.scrollWrap.clientWidth - padX);
-    const availH = Math.max(160, this.scrollWrap.clientHeight - padY);
+    const padY = isCompact ? 68 : 104;
+    const availW = Math.max(140, cw - padX);
+    const availH = Math.max(160, ch - padY);
     const pageCssW = doc.widthMm * MM_TO_CSS_PX;
     const pageCssH = doc.heightMm * MM_TO_CSS_PX;
     const fitZoom = Math.max(0.15, Math.min(1.6, availW / pageCssW, availH / pageCssH));
@@ -207,7 +211,9 @@ export class EditorController {
     // Snap to exact integer device pixels so text never lands on a 0.5px boundary (prevents zoom blur)
     const dpr = window.devicePixelRatio || 1;
     const rawX = (vw - cssW) / 2 + this.viewport.panX;
-    const rawY = (vh - cssH) / 2 + this.viewport.panY;
+    // On compact mobile screens shift slightly up so the floating pill never overlaps the page bottom
+    const vertOffset = vw < 600 && this.viewport.fitMode ? -14 : 0;
+    const rawY = (vh - cssH) / 2 + vertOffset + this.viewport.panY;
     const snappedX = Math.round(rawX * dpr) / dpr;
     const snappedY = Math.round(rawY * dpr) / dpr;
     this.stage.style.transform = `translate3d(${snappedX}px, ${snappedY}px, 0)`;
@@ -1003,7 +1009,13 @@ export class EditorController {
       if (this.store.canvasLocked) return;
       const mm = this.pointerToMm(e.clientX, e.clientY);
       const hit = this.hitTestElement(mm.x, mm.y);
-      if (hit) this.openInlineEditor(hit);
+      if (!hit) return;
+      if (['text', 'heading', 'info-box', 'badge'].includes(hit.kind)) {
+        this.openInlineEditor(hit);
+      } else {
+        this.store.setSelection([hit.id]);
+        this.cb.onEditElement?.(hit);
+      }
     });
 
     this.scrollWrap.addEventListener('wheel', e => {

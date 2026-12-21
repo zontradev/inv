@@ -155,7 +155,18 @@ export function openSavedPreferencesModal(
       }
       itemsToAdd.forEach(it => {
         const snap = catalogItemToLineItemSnapshot(it, 1, pref.name);
-        w.invoice.items.push(snap);
+        const skuKey = (snap.sku || '').trim().toLowerCase();
+        const descKey = (snap.description || '').trim().toLowerCase();
+        const existing = w.invoice.items.find(li => {
+          if (skuKey && (li.sku || '').trim().toLowerCase() === skuKey) return true;
+          if (!skuKey && descKey && (li.description || '').trim().toLowerCase() === descKey) return true;
+          return false;
+        });
+        if (existing) {
+          existing.quantity = Number(((existing.quantity || 0) + 1).toFixed(3));
+        } else {
+          w.invoice.items.push(snap);
+        }
       });
     }, { scope: 'data', recalc: true });
     itemsToAdd.forEach(it => recentlyAddedIds.add(it.id));

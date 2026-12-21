@@ -1,15 +1,15 @@
 import {
   Bookmark,
-  Database,
   Download,
   FilePlus2,
   FileText,
+  FolderKanban,
   FolderOpen,
   HardDrive,
+  Layers,
   LayoutGrid,
   ListChecks,
   Maximize2,
-  MoreHorizontal,
   Package,
   Palette,
   Printer,
@@ -17,13 +17,13 @@ import {
   Save,
   ScanEye,
   Shapes,
-  SlidersHorizontal,
+  Table2,
   Type,
   Upload,
   X,
 } from 'lucide';
 import type { SidebarTab } from './LeftSidebar.ts';
-import { btn, el, lucideIcon } from './dom.ts';
+import { btn, createBrandLogoSvg, el, lucideIcon } from './dom.ts';
 
 export type LayoutMode = 'mobile' | 'tablet' | 'laptop' | 'desktop' | 'ultrawide';
 
@@ -37,7 +37,7 @@ export function computeLayoutMode(width: number): LayoutMode {
 
 export interface ResponsiveActions {
   onSelectTab: (tab: SidebarTab) => void;
-  onToggleProps: () => void;
+  onOpenLayers: () => void;
   onCloseAllOverlays: () => void;
   onOpenSize: () => void;
   onOpenExport: () => void;
@@ -55,8 +55,7 @@ export class ResponsiveShell {
   public mode: LayoutMode = 'desktop';
   public backdrop: HTMLElement;
   public bottomNav: HTMLElement;
-  private moreSheet: HTMLElement | null = null;
-  private activeBottomKey: string = 'canvas';
+  private menuDrawer: HTMLElement | null = null;
   private navButtons = new Map<string, HTMLButtonElement>();
   private resizeTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -68,7 +67,7 @@ export class ResponsiveShell {
     this.backdrop = el('div', 'eis-overlay-backdrop no-print');
     this.backdrop.hidden = true;
     this.backdrop.addEventListener('click', () => {
-      this.closeMoreSheet();
+      this.closeMenuDrawer();
       this.actions.onCloseAllOverlays();
     });
     workspaceEl.append(this.backdrop);
@@ -99,8 +98,8 @@ export class ResponsiveShell {
   };
 
   private handleKeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.moreSheet) {
-      this.closeMoreSheet();
+    if (e.key === 'Escape' && this.menuDrawer) {
+      this.closeMenuDrawer();
     }
   };
 
@@ -111,7 +110,7 @@ export class ResponsiveShell {
     this.mode = next;
     this.appRoot.dataset.layout = next;
     document.body.dataset.layout = next;
-    if (next !== 'mobile') this.closeMoreSheet();
+    if (next !== 'mobile') this.closeMenuDrawer();
     this.actions.onModeChange(next, prev, this);
   }
 
@@ -120,114 +119,118 @@ export class ResponsiveShell {
   }
 
   public setBackdropVisible(visible: boolean): void {
-    this.backdrop.hidden = !visible && !this.moreSheet;
-    this.backdrop.classList.toggle('visible', visible || Boolean(this.moreSheet));
+    const show = visible || Boolean(this.menuDrawer);
+    this.backdrop.hidden = !show;
+    this.backdrop.classList.toggle('visible', show);
   }
 
   public setActiveNav(key: string): void {
-    this.activeBottomKey = key;
     this.navButtons.forEach((b, k) => b.classList.toggle('active', k === key));
   }
 
   private buildBottomNav(): void {
     const items: [string, string, typeof LayoutGrid, () => void][] = [
-      ['templates', 'Templates', LayoutGrid, () => { this.closeMoreSheet(); this.actions.onSelectTab('templates'); }],
-      ['elements', 'Elements', Shapes, () => { this.closeMoreSheet(); this.actions.onSelectTab('elements'); }],
-      ['data', 'Data', Database, () => { this.closeMoreSheet(); this.actions.onSelectTab('data'); }],
-      ['props', 'Style', SlidersHorizontal, () => { this.closeMoreSheet(); this.actions.onToggleProps(); }],
-      ['more', 'More', MoreHorizontal, () => this.toggleMoreSheet()],
+      ['templates', 'Templates', LayoutGrid, () => { this.closeMenuDrawer(); this.actions.onSelectTab('templates'); }],
+      ['elements', 'Elements', Shapes, () => { this.closeMenuDrawer(); this.actions.onSelectTab('elements'); }],
+      ['layers', 'Layers', Layers, () => { this.closeMenuDrawer(); this.actions.onOpenLayers(); }],
+      ['style', 'Style', Palette, () => { this.closeMenuDrawer(); this.actions.onSelectTab('brand'); }],
+      ['data', 'Data', Table2, () => { this.closeMenuDrawer(); this.actions.onSelectTab('data'); }],
     ];
     items.forEach(([key, label, ic, fn]) => {
       const b = el('button', 'eis-mob-nav-btn');
       b.type = 'button';
-      b.append(lucideIcon(ic, 19), el('span', '', label));
+      b.append(lucideIcon(ic, 20), el('span', '', label));
       b.addEventListener('click', fn);
       this.navButtons.set(key, b);
       this.bottomNav.append(b);
     });
   }
 
-  public closeMoreSheet(): void {
-    if (!this.moreSheet) return;
-    this.moreSheet.remove();
-    this.moreSheet = null;
-    this.backdrop.hidden = !this.appRoot.classList.contains('drawer-overlay-open');
-    this.backdrop.classList.toggle('visible', this.appRoot.classList.contains('drawer-overlay-open'));
+  public closeMenuDrawer(): void {
+    if (!this.menuDrawer) return;
+    this.menuDrawer.remove();
+    this.menuDrawer = null;
+    const open = this.appRoot.classList.contains('drawer-overlay-open');
+    this.backdrop.hidden = !open;
+    this.backdrop.classList.toggle('visible', open);
   }
 
-  private toggleMoreSheet(): void {
-    if (this.moreSheet) {
-      this.closeMoreSheet();
+  public openMenuDrawer(): void {
+    if (this.menuDrawer) {
+      this.closeMenuDrawer();
       return;
     }
     this.actions.onCloseAllOverlays();
-    const sheet = el('div', 'eis-more-sheet no-print');
-    sheet.setAttribute('role', 'dialog');
-    sheet.setAttribute('aria-label', 'More tools and actions');
 
-    const grab = el('div', 'eis-sheet-grab');
-    const head = el('div', 'eis-sheet-head');
-    head.append(
-      el('strong', '', 'Studio Tools & Actions'),
-      btn('', () => this.closeMoreSheet(), { icon: X, className: 'eis-icon-btn', title: 'Close' }),
+    const drawer = el('aside', 'eis-menu-drawer no-print');
+    drawer.setAttribute('role', 'dialog');
+    drawer.setAttribute('aria-label', 'Studio navigation menu');
+
+    const head = el('div', 'eis-menu-drawer-head');
+    const brandRow = el('div', 'eis-inline-row');
+    brandRow.style.gap = '8px';
+    brandRow.append(createBrandLogoSvg(24), el('strong', '', 'Elite Invoice Studio'));
+    head.append(brandRow, btn('', () => this.closeMenuDrawer(), { icon: X, className: 'eis-icon-btn', title: 'Close menu' }));
+
+    const body = el('div', 'eis-menu-drawer-body');
+
+    const mkGroup = (label: string, entries: [string, typeof LayoutGrid, () => void][]) => {
+      const sec = el('div', 'eis-menu-group');
+      sec.append(el('div', 'eis-field-label', label));
+      entries.forEach(([title, ic, fn]) => {
+        const row = el('button', 'eis-menu-item');
+        row.type = 'button';
+        row.append(lucideIcon(ic, 17), el('span', '', title));
+        row.addEventListener('click', () => {
+          this.closeMenuDrawer();
+          fn();
+        });
+        sec.append(row);
+      });
+      return sec;
+    };
+
+    body.append(
+      mkGroup('Workspace', [
+        ['Projects', FolderKanban, () => this.actions.onSelectTab('projects')],
+        ['Templates', LayoutGrid, () => this.actions.onSelectTab('templates')],
+        ['Elements', Shapes, () => this.actions.onSelectTab('elements')],
+        ['Sections', ListChecks, () => this.actions.onSelectTab('sections')],
+        ['Invoice Data & Table', Table2, () => this.actions.onSelectTab('data')],
+        ['Item Manager', Package, () => this.actions.onSelectTab('item-manager')],
+        ['Invoices', FileText, () => this.actions.onSelectTab('invoices')],
+      ]),
+      mkGroup('Design & Assets', [
+        ['Font Manager', Type, () => this.actions.onSelectTab('fonts')],
+        ['Upload & Media', Upload, () => this.actions.onSelectTab('uploads')],
+        ['Brand & Style', Palette, () => this.actions.onSelectTab('brand')],
+        ['Saved Designs', Bookmark, () => this.actions.onSelectTab('saved')],
+      ]),
+      mkGroup('Document & Backup', [
+        ['Page Size & Margins', Ruler, this.actions.onOpenSize],
+        ['Resolution / Export', ScanEye, this.actions.onOpenExport],
+        ['Fit Page', Maximize2, this.actions.onFitPage],
+        ['Fit Width', Maximize2, this.actions.onFitWidth],
+        ['Save Changes', Save, this.actions.onSave],
+        ['Local Storage & Backup', HardDrive, this.actions.onOpenStorage],
+        ['Print Preview', Printer, this.actions.onPrint],
+        ['Import JSON', FolderOpen, this.actions.onImport],
+        ['New Invoice', FilePlus2, this.actions.onNew],
+        ['Export PDF / PNG', Download, this.actions.onOpenExport],
+      ]),
     );
 
-    const toolsSec = el('div', 'eis-more-section');
-    toolsSec.append(el('div', 'eis-field-label', 'Panels'));
-    const toolsGrid = el('div', 'eis-more-grid');
-    const panelItems: [SidebarTab, string, typeof ListChecks][] = [
-      ['invoices', 'Invoices', FileText],
-      ['item-manager', 'Item Manager', Package],
-      ['sections', 'Sections', ListChecks],
-      ['fonts', 'Fonts', Type],
-      ['uploads', 'Uploads', Upload],
-      ['brand', 'Brand', Palette],
-      ['saved', 'Saved', Bookmark],
-    ];
-    panelItems.forEach(([tab, label, ic]) => {
-      toolsGrid.append(btn(label, () => {
-        this.closeMoreSheet();
-        this.actions.onSelectTab(tab);
-      }, { icon: ic, className: 'eis-more-tile', size: 17 }));
-    });
-    toolsSec.append(toolsGrid);
-
-    const docSec = el('div', 'eis-more-section');
-    docSec.append(el('div', 'eis-field-label', 'Document & Export'));
-    const docGrid = el('div', 'eis-more-grid');
-    const docItems: [string, typeof Ruler, () => void][] = [
-      ['Page Size', Ruler, this.actions.onOpenSize],
-      ['DPI / Export', ScanEye, this.actions.onOpenExport],
-      ['Fit Page', Maximize2, this.actions.onFitPage],
-      ['Fit Width', Maximize2, this.actions.onFitWidth],
-      ['Save', Save, this.actions.onSave],
-      ['Print', Printer, this.actions.onPrint],
-      ['Export', Download, this.actions.onOpenExport],
-      ['Import', FolderOpen, this.actions.onImport],
-      ['New', FilePlus2, this.actions.onNew],
-      ['Storage', HardDrive, this.actions.onOpenStorage],
-    ];
-    docItems.forEach(([label, ic, fn]) => {
-      docGrid.append(btn(label, () => {
-        this.closeMoreSheet();
-        fn();
-      }, { icon: ic, className: 'eis-more-tile', size: 16 }));
-    });
-    docSec.append(docGrid);
-
-    sheet.append(grab, head, toolsSec, docSec);
-    this.appRoot.append(sheet);
-    this.moreSheet = sheet;
+    drawer.append(head, body);
+    this.appRoot.append(drawer);
+    this.menuDrawer = drawer;
     this.backdrop.hidden = false;
     this.backdrop.classList.add('visible');
-    this.setActiveNav('more');
-    void this.activeBottomKey;
   }
 
   destroy(): void {
     clearTimeout(this.resizeTimer);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeydown);
-    this.closeMoreSheet();
+    this.closeMenuDrawer();
   }
 }

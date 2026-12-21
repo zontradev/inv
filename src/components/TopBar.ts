@@ -4,6 +4,7 @@ import {
   FolderOpen,
   Lock,
   Maximize2,
+  Menu,
   Minus,
   Plus,
   Printer,
@@ -33,13 +34,20 @@ export interface TopBarActions {
   onToggleLock: () => void;
   onOpenStorage?: () => void;
   onToggleInspector?: () => void;
+  onOpenMenu?: () => void;
 }
 
 export class TopBar {
   public root: HTMLElement;
+  public mobUtilStrip: HTMLElement;
+  private brandTitleEl = el('strong', '', 'Elite Invoice Studio');
   private statusEl = el('button', 'eis-status-pill', 'Saved locally');
   private sizeBtn: HTMLButtonElement;
   private dpiBtn: HTMLButtonElement;
+  private mobSizeBtn: HTMLButtonElement;
+  private mobDpiBtn: HTMLButtonElement;
+  private mobZoomVal = el('button', 'eis-mob-zoom-val eis-num', '78%');
+  private mobLockBtn: HTMLButtonElement;
   private zoomReadout = el('span', 'eis-zoom-val eis-num', '78%');
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
@@ -51,6 +59,12 @@ export class TopBar {
     this.root = el('header', 'eis-topbar no-print');
 
     const brand = el('div', 'eis-brand');
+    const menuBtn = btn('', () => actions.onOpenMenu?.(), {
+      icon: Menu,
+      className: 'eis-icon-btn eis-tb-mob-only eis-mob-menu-btn',
+      title: 'Open studio menu',
+      size: 20,
+    });
     const logo = el('div', 'eis-brand-mark');
     logo.append(createBrandLogoSvg(26));
     const names = el('div', 'eis-brand-text');
@@ -59,8 +73,8 @@ export class TopBar {
     if (actions.onOpenStorage) {
       this.statusEl.addEventListener('click', actions.onOpenStorage);
     }
-    names.append(el('strong', '', 'Elite Invoice Studio'), this.statusEl);
-    brand.append(logo, names);
+    names.append(this.brandTitleEl, this.statusEl);
+    brand.append(menuBtn, logo, names);
 
     const middle = el('div', 'eis-topbar-center');
     this.sizeBtn = btn('A4', actions.onOpenSize, { icon: Ruler, className: 'eis-pill-btn', title: 'Document size, orientation & margins' });
@@ -114,6 +128,26 @@ export class TopBar {
 
     this.root.append(brand, middle, right);
     parent.append(this.root);
+
+    // Slim mobile secondary utility strip (hidden on desktop/laptop/tablet)
+    this.mobUtilStrip = el('div', 'eis-mob-util-strip no-print');
+    const utilLeft = el('div', 'eis-mob-util-left');
+    this.mobSizeBtn = btn('A4 · 210×297mm', actions.onOpenSize, { className: 'eis-mob-chip eis-num', title: 'Document size & margins' });
+    this.mobDpiBtn = btn('300 DPI', actions.onOpenExport, { className: 'eis-mob-chip eis-num', title: 'Resolution & export settings' });
+    utilLeft.append(this.mobSizeBtn, this.mobDpiBtn);
+
+    const utilRight = el('div', 'eis-mob-util-right');
+    const mobZoomPill = el('div', 'eis-mob-zoom-pill');
+    this.mobZoomVal.type = 'button';
+    this.mobZoomVal.title = 'Tap to zoom in';
+    this.mobZoomVal.addEventListener('click', () => actions.onZoomChange(0.15));
+    const mobFitBtn = btn('Fit', actions.onFit, { className: 'eis-mob-fit-btn', title: 'Fit page to screen' });
+    mobZoomPill.append(this.mobZoomVal, el('span', 'eis-mob-pill-sep'), mobFitBtn);
+    this.mobLockBtn = btn('', actions.onToggleLock, { icon: Unlock, className: 'eis-icon-btn eis-mob-lock-ic', title: 'Toggle canvas lock', size: 16 });
+    utilRight.append(mobZoomPill, this.mobLockBtn);
+
+    this.mobUtilStrip.append(utilLeft, utilRight);
+    parent.append(this.mobUtilStrip);
     this.refresh();
   }
 
@@ -130,7 +164,9 @@ export class TopBar {
   }
 
   setZoom(zoom: number): void {
-    this.zoomReadout.textContent = `${Math.round(zoom * 100)}%`;
+    const label = `${Math.round(zoom * 100)}%`;
+    this.zoomReadout.textContent = label;
+    this.mobZoomVal.textContent = label;
   }
 
   refresh(): void {
@@ -139,9 +175,22 @@ export class TopBar {
     const sizeLabel = `${doc.format} · ${Math.round(doc.widthMm)}×${Math.round(doc.heightMm)}mm`;
     const sizeSpan = this.sizeBtn.querySelector('span');
     if (sizeSpan) sizeSpan.textContent = sizeLabel;
+    const mobSizeSpan = this.mobSizeBtn.querySelector('span');
+    if (mobSizeSpan) mobSizeSpan.textContent = sizeLabel;
 
+    const dpiLabel = `${plan.effectiveDpi} DPI${plan.capped ? ' (Cap)' : ''}`;
     const dpiSpan = this.dpiBtn.querySelector('span');
-    if (dpiSpan) dpiSpan.textContent = `${plan.effectiveDpi} DPI${plan.capped ? ' (Cap)' : ''}`;
+    if (dpiSpan) dpiSpan.textContent = dpiLabel;
+    const mobDpiSpan = this.mobDpiBtn.querySelector('span');
+    if (mobDpiSpan) mobDpiSpan.textContent = `${plan.effectiveDpi} DPI`;
+
+    // Show clean document title on mobile, full studio name on desktop
+    const rawTitle = (this.store.state.invoice.title || 'Invoice').trim();
+    const prettyTitle = rawTitle
+      .toLowerCase()
+      .replace(/\b\w/g, ch => ch.toUpperCase());
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 600;
+    this.brandTitleEl.textContent = isMobile ? prettyTitle : 'Elite Invoice Studio';
 
     const undoDisabled = !this.store.canUndo || this.store.canvasLocked;
     const redoDisabled = !this.store.canRedo || this.store.canvasLocked;
@@ -160,5 +209,8 @@ export class TopBar {
       lucideIcon(locked ? Lock : Unlock, 14),
       el('span', '', locked ? 'Locked' : 'Unlocked'),
     );
+    this.mobLockBtn.classList.toggle('locked', locked);
+    this.mobLockBtn.setAttribute('aria-pressed', String(locked));
+    this.mobLockBtn.replaceChildren(lucideIcon(locked ? Lock : Unlock, 16));
   }
 }

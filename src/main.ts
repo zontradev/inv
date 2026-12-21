@@ -8,6 +8,7 @@ import {
   Maximize2,
   Ruler,
   Trash2,
+  ZoomIn,
 } from 'lucide';
 import { StudioStore, createInitialWorkspace } from './state/studioStore.ts';
 import {
@@ -41,6 +42,7 @@ import { openDocumentSizeModal } from './components/modals/DocumentSizeModal.ts'
 import { openExportModal } from './components/modals/ExportModal.ts';
 import { openSaveChangesModal } from './components/modals/SaveModal.ts';
 import { openConfirmDialog } from './components/modals/CustomDialog.ts';
+import { openSignatureStudio } from './components/modals/SignatureModal.ts';
 import type { StudioWorkspace, TemplateDocument } from './types/template.ts';
 
 const root = document.querySelector<HTMLElement>('#app');
@@ -190,6 +192,7 @@ const topBar = new TopBar(root, store, {
     }
     inspector.setPanelOpen(next);
   },
+  onOpenMenu: () => responsive?.openMenuDrawer(),
 });
 
 const workspace = el('main', 'eis-workspace');
@@ -220,14 +223,27 @@ const sidebar = new LeftSidebar(
   onDone => inspector.openBackgroundSettings(onDone),
   open => {
     if (!responsive) return;
-    if (responsive.isOverlayMode()) {
+    if (responsive.mode === 'tablet') {
       if (open) inspector.setPanelOpen(false);
       root.classList.toggle('drawer-overlay-open', open || inspector.panelOpen);
       responsive.setBackdropVisible(open || inspector.panelOpen);
+    } else if (responsive.mode === 'mobile') {
+      if (open) inspector.setPanelOpen(false);
+      root.classList.toggle('drawer-overlay-open', open);
+      responsive.setBackdropVisible(open);
+      if (!open) responsive.setActiveNav(inspector.panelOpen ? 'layers' : 'canvas');
     }
-    if (!open && responsive.mode === 'mobile') responsive.setActiveNav('canvas');
   },
   () => openExportModal(store, editor.viewport.activePage, notify),
+  () => {
+    editor.recomputePages();
+    editor.setPage(0);
+    editor.fitToViewport();
+    editor.requestRender();
+    inspector.render();
+    pageManager.render();
+    refreshChrome();
+  },
 );
 workspace.append(centerCol);
 
@@ -242,6 +258,41 @@ const editor = new EditorController(canvasArea, store, {
     sbCursor.textContent = `${formatUnit(mx, u)} , ${formatUnit(my, u)}`;
   },
   onNotify: notify,
+  onEditElement: elem => {
+    if (elem.kind === 'table') {
+      sidebar.openDataSubTab('items');
+      notify('Opened Invoice Items editor');
+    } else if (elem.kind === 'totals') {
+      sidebar.openDataSubTab('billing');
+      notify('Opened Tax / Totals settings');
+    } else if (elem.kind === 'logo') {
+      sidebar.openDataSubTab('parties', 'logo');
+    } else if (elem.kind === 'signature') {
+      openSignatureStudio(store, notify, { initialTab: 'draw' });
+    } else if (elem.kind === 'stamp') {
+      openSignatureStudio(store, notify, { initialTab: 'stamp' });
+    } else if (elem.kind === 'section') {
+      const sec = elem.sectionId;
+      if (sec === 'notes') {
+        sidebar.openDataSubTab('billing', 'notes');
+      } else if (sec === 'terms-conditions') {
+        sidebar.openDataSubTab('billing', 'terms');
+      } else if (sec === 'footer-info') {
+        sidebar.openDataSubTab('billing', 'footer');
+      } else if (sec === 'bank-details' || sec === 'swift-bic' || sec === 'iban' || sec === 'payment-instructions') {
+        sidebar.openDataSubTab('billing', 'bank');
+      } else if (sec === 'company-info') {
+        sidebar.openDataSubTab('parties', 'company');
+      } else if (sec === 'customer-info' || sec === 'billing-address' || sec === 'shipping-address') {
+        sidebar.openDataSubTab('parties', 'customer');
+      } else {
+        sidebar.openDataSubTab('parties');
+      }
+    } else if (elem.kind === 'image') {
+      sidebar.setTab('uploads', false);
+      notify('Opened Upload & Media panel');
+    }
+  },
 });
 
 // Floating Canvas Context Bar
@@ -251,6 +302,7 @@ floatBar.append(
   pagerLabel,
   btn('', () => editor.setPage(editor.viewport.activePage + 1), { icon: ChevronRight, className: 'eis-icon-btn', title: 'Next page', size: 14 }),
   el('span', 'eis-vdiv'),
+  btn('', () => editor.setZoom(editor.viewport.zoom + 0.18, false), { icon: ZoomIn, className: 'eis-icon-btn eis-float-mob-only', title: 'Zoom in', size: 15 }),
   btn('', () => {
     store.mutate(w => { w.document.grid.showGrid = !w.document.grid.showGrid; }, { scope: 'visual', recordUndo: false });
     notify(`Grid ${store.state.document.grid.showGrid ? 'on' : 'off'}`);
@@ -258,14 +310,14 @@ floatBar.append(
   btn('', () => {
     store.mutate(w => { w.document.grid.snapToGrid = !w.document.grid.snapToGrid; }, { scope: 'visual', recordUndo: false });
     notify(`Snap to grid ${store.state.document.grid.snapToGrid ? 'on' : 'off'}`);
-  }, { icon: Magnet, className: 'eis-icon-btn', title: 'Toggle snap to grid', size: 14 }),
+  }, { icon: Magnet, className: 'eis-icon-btn eis-float-desk-only', title: 'Toggle snap to grid', size: 14 }),
   btn('', () => {
     store.mutate(w => { w.document.grid.showRulers = !w.document.grid.showRulers; }, { scope: 'visual', recordUndo: false });
-  }, { icon: Ruler, className: 'eis-icon-btn', title: 'Toggle rulers', size: 14 }),
-  btn('', () => editor.fitToViewport(), { icon: Maximize2, className: 'eis-icon-btn', title: 'Fit to screen', size: 14 }),
-  el('span', 'eis-vdiv'),
-  btn('', () => editor.duplicateSelected(), { icon: Copy, className: 'eis-icon-btn', title: 'Duplicate selected (Ctrl+D)', size: 14 }),
-  btn('', () => editor.deleteSelected(), { icon: Trash2, className: 'eis-icon-btn danger', title: 'Delete selected (Del)', size: 14 }),
+  }, { icon: Ruler, className: 'eis-icon-btn eis-float-desk-only', title: 'Toggle rulers', size: 14 }),
+  btn('', () => editor.fitToViewport(), { icon: Maximize2, className: 'eis-icon-btn eis-float-desk-only', title: 'Fit to screen', size: 14 }),
+  el('span', 'eis-vdiv eis-float-desk-only'),
+  btn('', () => editor.duplicateSelected(), { icon: Copy, className: 'eis-icon-btn eis-float-desk-only', title: 'Duplicate selected (Ctrl+D)', size: 14 }),
+  btn('', () => editor.deleteSelected(), { icon: Trash2, className: 'eis-icon-btn danger eis-float-desk-only', title: 'Delete selected (Del)', size: 14 }),
 );
 canvasArea.append(floatBar);
 
@@ -291,11 +343,16 @@ const inspector = new RightInspector(
   fam => sidebar.openFontTesting(fam),
   open => {
     if (!responsive) return;
-    if (responsive.isOverlayMode()) {
+    if (responsive.mode === 'tablet') {
       if (open) sidebar.setDrawerOpen(false);
       root.classList.toggle('drawer-overlay-open', open || sidebar.isDrawerOpen());
       responsive.setBackdropVisible(open || sidebar.isDrawerOpen());
-      if (responsive.mode === 'mobile') responsive.setActiveNav(open ? 'props' : 'canvas');
+    } else if (responsive.mode === 'mobile') {
+      if (open) sidebar.setDrawerOpen(false);
+      root.classList.remove('drawer-overlay-open');
+      responsive.setBackdropVisible(false);
+      responsive.setActiveNav(open ? 'layers' : 'canvas');
+      requestAnimationFrame(() => editor.fitToViewport());
     } else {
       requestAnimationFrame(() => editor.fitToViewport());
     }
@@ -307,21 +364,30 @@ responsive = new ResponsiveShell(root, workspace, {
     inspector.setPanelOpen(false);
     sidebar.setTab(tab, false);
     if (responsive?.mode === 'mobile') {
-      const key = ['templates', 'elements', 'data'].includes(tab) ? tab : 'more';
+      const key = tab === 'templates' ? 'templates' : tab === 'elements' ? 'elements' : tab === 'brand' ? 'style' : tab === 'data' ? 'data' : 'layers';
       responsive.setActiveNav(key);
     }
   },
-  onToggleProps: () => {
-    const next = !inspector.panelOpen;
-    if (next) sidebar.setDrawerOpen(false);
-    inspector.setPanelOpen(next);
+  onOpenLayers: () => {
+    sidebar.setDrawerOpen(false);
+    if (inspector.panelOpen && responsive?.mode === 'mobile') {
+      inspector.setSheetDetent(inspector.sheetDetent === 'peek' ? 'expanded' : 'peek');
+    } else {
+      inspector.setSheetDetent('peek');
+      inspector.setPanelOpen(true);
+    }
+    responsive?.setActiveNav('layers');
   },
   onCloseAllOverlays: () => {
     sidebar.setDrawerOpen(false);
-    inspector.setPanelOpen(false);
+    if (responsive?.mode !== 'mobile') {
+      inspector.setPanelOpen(false);
+    } else {
+      inspector.setSheetDetent('peek');
+    }
     root.classList.remove('drawer-overlay-open');
     responsive?.setBackdropVisible(false);
-    if (responsive?.mode === 'mobile') responsive.setActiveNav('canvas');
+    if (responsive?.mode === 'mobile') responsive.setActiveNav('layers');
   },
   onOpenSize: () => openDocumentSizeModal(store, notify),
   onOpenExport: () => openExportModal(store, editor.viewport.activePage, notify),
@@ -343,12 +409,18 @@ responsive = new ResponsiveShell(root, workspace, {
     });
   },
   onModeChange: (mode, _prev, shell) => {
-    if (mode === 'mobile' || mode === 'tablet') {
+    if (mode === 'mobile') {
+      sidebar.setDrawerOpen(false);
+      inspector.setSheetDetent('peek');
+      inspector.setPanelOpen(true);
+      root.classList.remove('drawer-overlay-open');
+      shell.setBackdropVisible(false);
+      shell.setActiveNav('layers');
+    } else if (mode === 'tablet') {
       sidebar.setDrawerOpen(false);
       inspector.setPanelOpen(false);
       root.classList.remove('drawer-overlay-open');
       shell.setBackdropVisible(false);
-      if (mode === 'mobile') shell.setActiveNav('canvas');
     } else if (mode === 'laptop') {
       sidebar.setDrawerOpen(false);
       inspector.setPanelOpen(true);
@@ -360,12 +432,23 @@ responsive = new ResponsiveShell(root, workspace, {
       root.classList.remove('drawer-overlay-open');
       shell.setBackdropVisible(false);
     }
-    requestAnimationFrame(() => editor.fitToViewport());
+    topBar.refresh();
+    inspector.render();
+    requestAnimationFrame(() => {
+      editor.fitToViewport();
+      editor.requestRender();
+    });
+    setTimeout(() => {
+      editor.fitToViewport();
+      editor.requestRender();
+    }, 100);
   },
 });
 
 statusBar.append(sbPage, el('span', 'eis-vdiv-sm'), sbSize, el('span', 'eis-vdiv-sm'), sbStats, el('div', 'eis-spacer'), sbCursor, el('span', 'eis-vdiv-sm'), sbEngine);
 root.append(workspace, statusBar);
+// Ensure mobile bottom navigation always stays the last flex item at the very bottom
+root.append(responsive.bottomNav);
 
 function refreshChrome(): void {
   const s = store.state;
@@ -412,19 +495,227 @@ store.subscribe((_state, scope) => {
   debouncedPersist();
 });
 
-// Global shortcuts
+// Global shortcuts (avoids altering primary browser shortcuts)
 window.addEventListener('keydown', e => {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   if (document.querySelector('dialog[open]')) return;
+  const target = e.target as HTMLElement | null;
+  const isTyping =
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    Boolean(target?.isContentEditable);
+
   const k = e.key.toLowerCase();
-  if (k === 'n') { e.preventDefault(); createNewInvoice(); }
-  else if (k === 'o') { e.preventDefault(); fileInput.click(); }
-  else if (k === 's') { e.preventDefault(); saveBackupNow(); }
-  else if (k === 'e') { e.preventDefault(); openExportModal(store, editor.viewport.activePage, notify); }
-  else if (k === 'p') { e.preventDefault(); void printStudioDocument(store.state, store.calculation); }
-  else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); if (!store.canvasLocked) store.redo(); }
-  else if (k === 'z') { e.preventDefault(); if (!store.canvasLocked) store.undo(); }
-});
+  const hasMod = e.ctrlKey || e.metaKey;
+
+  if (hasMod && !e.altKey) {
+    if (k === 'o') { e.preventDefault(); fileInput.click(); }
+    else if (k === 's') { e.preventDefault(); saveBackupNow(); }
+    else if (k === 'e') { e.preventDefault(); openExportModal(store, editor.viewport.activePage, notify); }
+    else if (k === 'p') { e.preventDefault(); void printStudioDocument(store.state, store.calculation); }
+    else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); if (!store.canvasLocked) store.redo(); }
+    else if (k === 'z') { e.preventDefault(); if (!store.canvasLocked) store.undo(); }
+    else if (k === 'i' && !e.shiftKey && !isTyping) {
+      e.preventDefault();
+      toggleSelectedVisibility();
+    } else if (k === 'l' && e.shiftKey) {
+      e.preventDefault();
+      store.setCanvasLocked(!store.canvasLocked);
+      notify(store.canvasLocked ? 'Canvas locked' : 'Canvas unlocked');
+    } else if (
+      e.key === 'ArrowUp' ||
+      e.key === 'ArrowDown' ||
+      e.key === 'ArrowLeft' ||
+      e.key === 'ArrowRight'
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      moveFocusWithArrows(e.key);
+    }
+    return;
+  }
+
+  if (e.altKey && (e.key === '-' || e.code === 'Minus' || k === 'h')) {
+    e.preventDefault();
+    toggleSelectedVisibility();
+    return;
+  }
+
+  if (isTyping || hasMod) return;
+
+  if (e.altKey && e.shiftKey && k === 'l') {
+    e.preventDefault();
+    toggleSelectedLock();
+  } else if (!e.altKey && e.key === '-') {
+    e.preventDefault();
+    editor.setZoom(Math.max(0.25, editor.viewport.zoom / 1.15), false);
+    refreshChrome();
+  } else if (!e.altKey && (e.key === '+' || e.key === '=')) {
+    e.preventDefault();
+    editor.setZoom(Math.min(4, editor.viewport.zoom * 1.15), false);
+    refreshChrome();
+  } else if (!e.altKey && e.key === '0') {
+    e.preventDefault();
+    editor.fitToViewport();
+    refreshChrome();
+  } else if (!e.altKey && k === 'g') {
+    e.preventDefault();
+    store.mutate(w => { w.document.grid.showGrid = !w.document.grid.showGrid; }, { scope: 'document', recordUndo: false });
+    notify(store.state.document.grid.showGrid ? 'Grid shown' : 'Grid hidden');
+  } else if (!e.altKey && k === 'r') {
+    e.preventDefault();
+    store.mutate(w => { w.document.grid.showRulers = !w.document.grid.showRulers; }, { scope: 'document', recordUndo: false });
+    notify(store.state.document.grid.showRulers ? 'Rulers shown' : 'Rulers hidden');
+  } else if (!e.altKey && k === 'm') {
+    e.preventDefault();
+    store.mutate(w => { w.document.grid.snapToGrid = !w.document.grid.snapToGrid; }, { scope: 'document', recordUndo: false });
+    notify(store.state.document.grid.snapToGrid ? 'Snap to grid enabled' : 'Snap to grid disabled');
+  } else if (!e.altKey && e.key === '[') {
+    e.preventDefault();
+    if (!store.canvasLocked && store.selectedIds.length > 0) {
+      const ids = new Set(store.selectedIds);
+      store.mutate(w => {
+        for (const item of w.elements) {
+          if (ids.has(item.id)) item.zIndex = Math.max(0, (item.zIndex ?? 0) - 1);
+        }
+      }, { scope: 'visual' });
+      notify('Sent block backward');
+    }
+  } else if (!e.altKey && e.key === ']') {
+    e.preventDefault();
+    if (!store.canvasLocked && store.selectedIds.length > 0) {
+      const ids = new Set(store.selectedIds);
+      store.mutate(w => {
+        for (const item of w.elements) {
+          if (ids.has(item.id)) item.zIndex = (item.zIndex ?? 0) + 1;
+        }
+      }, { scope: 'visual' });
+      notify('Brought block forward');
+    }
+  }
+}, true);
+
+function toggleSelectedVisibility(): void {
+  if (store.canvasLocked) {
+    notify('Canvas is locked');
+    return;
+  }
+  const ids = [...store.selectedIds];
+  if (ids.length === 0) {
+    notify('Select a block to hide or show');
+    return;
+  }
+  const anyVisible = ids.some(id => store.state.elements.find(el => el.id === id)?.visible !== false);
+  const nextVisible = !anyVisible;
+  store.mutate(w => {
+    for (const item of w.elements) {
+      if (ids.includes(item.id)) item.visible = nextVisible;
+    }
+  }, { scope: 'visual' });
+  notify(nextVisible ? `Shown ${ids.length} block${ids.length > 1 ? 's' : ''}` : `Hidden ${ids.length} block${ids.length > 1 ? 's' : ''}`);
+}
+
+function toggleSelectedLock(): void {
+  if (store.canvasLocked) {
+    notify('Canvas is locked');
+    return;
+  }
+  const ids = [...store.selectedIds];
+  if (ids.length === 0) {
+    notify('Select a block to lock or unlock');
+    return;
+  }
+  const anyUnlocked = ids.some(id => !store.state.elements.find(el => el.id === id)?.locked);
+  const nextLocked = anyUnlocked;
+  store.mutate(w => {
+    for (const item of w.elements) {
+      if (ids.includes(item.id)) item.locked = nextLocked;
+    }
+  }, { scope: 'visual' });
+  notify(nextLocked ? `Locked ${ids.length} block${ids.length > 1 ? 's' : ''}` : `Unlocked ${ids.length} block${ids.length > 1 ? 's' : ''}`);
+}
+
+const FOCUSABLE_SEL = 'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getVisibleFocusables(container: Element | null): HTMLElement[] {
+  if (!container) return [];
+  return [...container.querySelectorAll<HTMLElement>(FOCUSABLE_SEL)].filter(el => {
+    const style = window.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden' && el.offsetParent !== null;
+  });
+}
+
+function moveFocusWithArrows(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): void {
+  const candidates = getVisibleFocusables(document.body).filter(el => !el.closest('.eis-toast'));
+  if (candidates.length === 0) return;
+
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !candidates.includes(active)) {
+    let start: HTMLElement | null = null;
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      start =
+        document.querySelector<HTMLElement>('.sidebar-rail button.active') ??
+        document.querySelector<HTMLElement>('.sidebar-rail button') ??
+        candidates[0] ?? null;
+    } else {
+      const headerBtns = getVisibleFocusables(document.querySelector('.eis-topbar'));
+      start =
+        (key === 'ArrowLeft' ? headerBtns[headerBtns.length - 1] : headerBtns[0]) ??
+        candidates[0] ?? null;
+    }
+    start?.focus();
+    start?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    return;
+  }
+
+  const from = active.getBoundingClientRect();
+  const fx = from.left + from.width / 2;
+  const fy = from.top + from.height / 2;
+
+  let best: HTMLElement | null = null;
+  let bestScore = Infinity;
+
+  for (const cand of candidates) {
+    if (cand === active) continue;
+    const r = cand.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dx = cx - fx;
+    const dy = cy - fy;
+
+    let primary = 0;
+    let secondary = 0;
+    if (key === 'ArrowRight') {
+      if (dx <= 4) continue;
+      primary = dx;
+      secondary = Math.abs(dy);
+    } else if (key === 'ArrowLeft') {
+      if (dx >= -4) continue;
+      primary = -dx;
+      secondary = Math.abs(dy);
+    } else if (key === 'ArrowDown') {
+      if (dy <= 4) continue;
+      primary = dy;
+      secondary = Math.abs(dx);
+    } else {
+      if (dy >= -4) continue;
+      primary = -dy;
+      secondary = Math.abs(dx);
+    }
+
+    // Strongly prefer elements aligned on the same row/column, while still allowing jumps across panels
+    const score = primary + secondary * 2.5;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  if (best) {
+    best.focus();
+    best.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
 
 // Boot hydration from IndexedDB (with viewport recovery, asset reconnection & storage health)
 void (async () => {
@@ -466,7 +757,51 @@ void (async () => {
     } else {
       notify('Restored local workspace');
     }
+
+    // Fresh browser session prompt: Retain previous project or Create new?
+    const isFreshSession = (() => {
+      try {
+        if (sessionStorage.getItem('eis_session_active')) return false;
+        sessionStorage.setItem('eis_session_active', '1');
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+
+    if (isFreshSession) {
+      const prevName = saved.activeTemplateName || saved.invoice.number || 'Previous Project';
+      const pageCount = saved.pages?.length ?? 1;
+      void openConfirmDialog({
+        title: 'Continue Previous Project?',
+        message: `You have a saved project "${prevName}" (${saved.document.format}, ${pageCount} page${pageCount > 1 ? 's' : ''}). Do you want to retain and continue editing it, or create a new project?`,
+        confirmLabel: 'Retain Previous',
+        cancelLabel: 'Create New',
+      }).then(retain => {
+        if (retain) return;
+        const newId = createId('proj');
+        const dateLabel = new Date().toLocaleDateString([], { month: 'short', day: 'numeric' });
+        const fresh = createInitialWorkspace(saved.activeTemplateId || 'tpl-corporate-slate');
+        fresh.projectId = newId;
+        fresh.activeTemplateName = `New Project (${dateLabel})`;
+        fresh.invoice.business = structuredClone(saved.invoice.business);
+        fresh.lastModified = Date.now();
+        store.state = fresh;
+        store.ensurePages();
+        store.calculation = store.workerClient.calculateSync(fresh.invoice);
+        editor.recomputePages();
+        editor.setPage(0);
+        editor.fitToViewport();
+        editor.requestRender();
+        inspector.render();
+        pageManager.render();
+        refreshChrome();
+        void saveWorkspaceWithStatus(fresh, newId).then(handleSaveResult);
+        notify(`Started "${fresh.activeTemplateName}" (previous project saved)`);
+      });
+    }
   } else {
+    try { sessionStorage.setItem('eis_session_active', '1'); } catch { /* ignore */ }
     const legacy = readLegacyWorkspace();
     if (legacy) {
       store.migrateLegacyWorkspace(legacy);

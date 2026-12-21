@@ -9,10 +9,14 @@ import {
   ArrowDownToLine,
   ArrowUp,
   ArrowUpToLine,
+  Bug,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
+  FileText,
   Group,
+  Layers,
   Lock,
   PenTool,
   RotateCcw,
@@ -33,7 +37,7 @@ import { FONT_CATEGORIES } from '../engine/fonts/fontCatalog.ts';
 import type { FontCategory } from '../types/font.ts';
 import type { TableColumnDef } from '../types/invoice.ts';
 import { formatMoney } from '../utils/formatters.ts';
-import { btn, el, fieldWrap, numInput, selectInput, textArea, textInput } from './dom.ts';
+import { btn, el, fieldWrap, lucideIcon, numInput, selectInput, textArea, textInput } from './dom.ts';
 import { openSignatureStudio } from './modals/SignatureModal.ts';
 import { openDocumentSizeModal } from './modals/DocumentSizeModal.ts';
 
@@ -42,6 +46,9 @@ export class RightInspector {
   private body = el('div', 'eis-insp-body');
   private summaryFooter = el('div', 'eis-insp-footer');
   private mobileSheetBar = el('div', 'eis-insp-sheet-bar');
+  private mobilePills = el('div', 'eis-insp-pills');
+  private mobileSubView: 'layers' | 'preflight' = 'layers';
+  public sheetDetent: 'peek' | 'expanded' = 'peek';
   private fontDrawerOpen = false;
   private fontSearch = '';
   private fontCategory: FontCategory | 'All' | 'Recent' = 'All';
@@ -50,10 +57,19 @@ export class RightInspector {
   private onBackgroundChange?: () => void;
   public panelOpen = true;
 
+  public setSheetDetent(detent: 'peek' | 'expanded'): void {
+    this.sheetDetent = detent;
+    this.root.classList.toggle('detent-peek', detent === 'peek');
+    this.root.classList.toggle('detent-expanded', detent === 'expanded');
+  }
+
   public setPanelOpen(open: boolean): void {
     this.panelOpen = open;
     this.root.classList.toggle('panel-open', open);
     this.root.classList.toggle('panel-closed', !open);
+    if (open) {
+      this.setSheetDetent(this.sheetDetent);
+    }
     this.onPanelStateChange?.(open);
   }
 
@@ -83,15 +99,57 @@ export class RightInspector {
     this.root = el('aside', 'eis-right-panel no-print');
     this.root.setAttribute('aria-label', 'Properties panel');
     const grab = el('div', 'eis-sheet-grab');
+    grab.title = 'Tap to expand or collapse sheet';
     const barRow = el('div', 'eis-spread');
+    const titleEl = el('strong', 'eis-insp-sheet-title', 'Inspector & Layers');
+    titleEl.style.cursor = 'pointer';
+    const toggleDetent = () => {
+      this.setSheetDetent(this.sheetDetent === 'peek' ? 'expanded' : 'peek');
+    };
+    grab.addEventListener('click', toggleDetent);
+    titleEl.addEventListener('click', toggleDetent);
     barRow.append(
-      el('strong', 'eis-insp-sheet-title', 'Properties'),
+      titleEl,
       btn('', () => this.setPanelOpen(false), { icon: X, className: 'eis-icon-btn eis-insp-close-btn', title: 'Close properties panel', size: 15 }),
     );
-    this.mobileSheetBar.append(grab, barRow);
+    this.mobileSheetBar.append(grab, barRow, this.mobilePills);
     this.root.append(this.mobileSheetBar, this.body, this.summaryFooter);
+    this.root.classList.add('detent-peek');
     parent.append(this.root);
     this.render();
+  }
+
+  private renderMobilePills(): void {
+    const s = this.store.state;
+    const issues = validateDocumentLayout(s.document, s.elements, s.invoice, s.table);
+    this.mobilePills.replaceChildren();
+
+    const sizeBtn = btn('Page Size', () => openDocumentSizeModal(this.store, this.notify), {
+      icon: FileText,
+      className: 'eis-insp-pill',
+      size: 13,
+    });
+    sizeBtn.append(lucideIcon(ChevronDown, 12));
+    const layersBtn = btn(`Layers (${s.elements.length})`, () => {
+      this.mobileSubView = 'layers';
+      this.store.setSelection([]);
+      this.render();
+    }, {
+      icon: Layers,
+      className: 'eis-insp-pill' + (this.mobileSubView === 'layers' && this.store.selectedIds.length === 0 ? ' active' : ''),
+      size: 13,
+    });
+    const preflightBtn = btn(`Preflight (${issues.length})`, () => {
+      this.mobileSubView = 'preflight';
+      this.store.setSelection([]);
+      this.setSheetDetent('expanded');
+      this.render();
+    }, {
+      icon: Bug,
+      className: 'eis-insp-pill' + (this.mobileSubView === 'preflight' && this.store.selectedIds.length === 0 ? ' active' : ''),
+      size: 13,
+    });
+    this.mobilePills.append(sizeBtn, layersBtn, preflightBtn);
   }
 
   refreshSummary(): void {
@@ -133,6 +191,7 @@ export class RightInspector {
 
   render(): void {
     this.body.replaceChildren();
+    this.renderMobilePills();
     const selected = this.store.getSelectedElements();
     if (selected.length > 0) {
       this.backgroundPanelOpen = false;
@@ -268,55 +327,70 @@ export class RightInspector {
   private renderDocumentSummary(): void {
     const s = this.store.state;
     const doc = s.document;
-    const head = el('div', 'eis-insp-head');
-    head.append(el('h3', '', 'Document Inspector'), el('span', 'eis-muted', 'Select any element on the canvas to edit its properties.'));
-    this.body.append(head);
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 600;
 
-    const card = el('div', 'eis-mini-card');
-    card.append(
-      el('div', 'eis-field-label', 'Active Template'),
-      el('strong', '', s.activeTemplateName),
-      el('div', 'eis-muted eis-num', `${doc.format} (${doc.orientation}) · ${formatUnit(doc.widthMm, doc.unit)} × ${formatUnit(doc.heightMm, doc.unit)}`),
-      el('div', 'eis-muted eis-num', `${s.elements.length} layers · ${s.invoice.items.length} line items · ${this.editor.pages.length} page${this.editor.pages.length > 1 ? 's' : ''}`),
-      btn('Change Page Size & Margins', () => openDocumentSizeModal(this.store, this.notify), { className: 'eis-btn mt-2' }),
-    );
-    if (doc.backgroundImageAssetId) {
-      card.append(btn('Edit Background Settings', () => this.openBackgroundSettings(), { className: 'eis-btn-sm mt-1' }));
+    if (!isMobile) {
+      const head = el('div', 'eis-insp-head');
+      head.append(el('h3', '', 'Document Inspector'), el('span', 'eis-muted', 'Select any element on the canvas to edit its properties.'));
+      this.body.append(head);
+
+      const card = el('div', 'eis-mini-card');
+      card.append(
+        el('div', 'eis-field-label', 'Active Template'),
+        el('strong', '', s.activeTemplateName),
+        el('div', 'eis-muted eis-num', `${doc.format} (${doc.orientation}) · ${formatUnit(doc.widthMm, doc.unit)} × ${formatUnit(doc.heightMm, doc.unit)}`),
+        el('div', 'eis-muted eis-num', `${s.elements.length} layers · ${s.invoice.items.length} line items · ${this.editor.pages.length} page${this.editor.pages.length > 1 ? 's' : ''}`),
+        btn('Change Page Size & Margins', () => openDocumentSizeModal(this.store, this.notify), { className: 'eis-btn mt-2' }),
+      );
+      if (doc.backgroundImageAssetId) {
+        card.append(btn('Edit Background Settings', () => this.openBackgroundSettings(), { className: 'eis-btn-sm mt-1' }));
+      }
+      this.body.append(card);
     }
-    this.body.append(card);
 
-    // Quick Layers List
-    const layerSec = el('div', 'eis-section-block mt-3');
-    layerSec.append(el('div', 'eis-field-label', 'Layers (Top to Bottom)'));
-    const sorted = [...s.elements].sort((a, b) => b.zIndex - a.zIndex);
-    sorted.forEach(item => {
-      const row = el('div', 'layer-row' + (this.store.selectedIds.includes(item.id) ? ' active' : ''));
-      const nameBtn = el('button', 'layer-name-btn');
-      nameBtn.type = 'button';
-      nameBtn.textContent = item.name;
-      nameBtn.addEventListener('click', () => this.store.setSelection([item.id]));
-      const vis = btn('', () => {
-        this.store.mutate(w => {
-          const target = w.elements.find(x => x.id === item.id);
-          if (target) target.visible = !target.visible;
-        }, { scope: 'document' });
-        this.render();
-      }, { icon: item.visible ? Eye : EyeOff, className: 'eis-icon-btn', size: 12 });
-      const lock = btn('', () => {
-        this.store.mutate(w => {
-          const target = w.elements.find(x => x.id === item.id);
-          if (target) target.locked = !target.locked;
-        }, { scope: 'visual' });
-        this.render();
-      }, { icon: item.locked ? Lock : Unlock, className: 'eis-icon-btn', size: 12 });
-      row.append(nameBtn, vis, lock);
-      layerSec.append(row);
-    });
-    this.body.append(layerSec);
+    // Quick Layers List (always shown on desktop; shown when mobileSubView === 'layers' on mobile)
+    if (!isMobile || this.mobileSubView === 'layers') {
+      const layerSec = el('div', isMobile ? 'eis-mob-layers-list' : 'eis-section-block mt-3');
+      if (!isMobile) layerSec.append(el('div', 'eis-field-label', 'Layers (Top to Bottom)'));
+      const sorted = [...s.elements].sort((a, b) => b.zIndex - a.zIndex);
+      sorted.forEach(item => {
+        const row = el('div', 'layer-row' + (this.store.selectedIds.includes(item.id) ? ' active' : ''));
+        const nameBtn = el('button', 'layer-name-btn');
+        nameBtn.type = 'button';
+        nameBtn.textContent = item.name;
+        nameBtn.addEventListener('click', () => {
+          this.store.setSelection([item.id]);
+          if (isMobile) this.setSheetDetent('expanded');
+        });
+        const vis = btn('', () => {
+          this.store.mutate(w => {
+            const target = w.elements.find(x => x.id === item.id);
+            if (target) target.visible = !target.visible;
+          }, { scope: 'document' });
+          this.render();
+        }, { icon: item.visible ? Eye : EyeOff, className: 'eis-icon-btn', size: 14 });
+        const lock = btn('', () => {
+          this.store.mutate(w => {
+            const target = w.elements.find(x => x.id === item.id);
+            if (target) target.locked = !target.locked;
+          }, { scope: 'visual' });
+          this.render();
+        }, { icon: item.locked ? Lock : Unlock, className: 'eis-icon-btn', size: 14 });
+        row.append(nameBtn, vis, lock);
+        layerSec.append(row);
+      });
+      this.body.append(layerSec);
+    }
+
+    if (isMobile && this.mobileSubView !== 'preflight') return;
 
     const issues = validateDocumentLayout(doc, s.elements, s.invoice, s.table);
+    if (isMobile && issues.length === 0) {
+      this.body.append(el('div', 'eis-alert ok mt-2', 'All preflight checks passed — document is ready for export.'));
+      return;
+    }
     if (issues.length > 0) {
-      const vSec = el('div', 'eis-section-block mt-3');
+      const vSec = el('div', isMobile ? 'mt-2' : 'eis-section-block mt-3');
       vSec.append(el('div', 'eis-field-label', `Preflight Checks (${issues.length})`));
       issues.slice(0, 6).forEach(iss => {
         const alert = el('div', `eis-alert ${iss.severity === 'error' ? 'warn' : 'info'}`);

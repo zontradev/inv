@@ -17,6 +17,7 @@ import {
   EyeOff,
   FilePlus2,
   FileText,
+  FolderKanban,
   Heading,
   Hexagon,
   Image as ImageIcon,
@@ -87,6 +88,7 @@ import {
 import { FontManagerView } from './FontManagerView.ts';
 import { InvoiceManagerView } from './InvoiceManagerView.ts';
 import { ItemManagerView } from './ItemManagerView.ts';
+import { ProjectsView } from './ProjectsView.ts';
 import { reflowLayoutToDocument, validateDocumentLayout } from '../engine/document/layoutReflow.ts';
 import { renderThumbnailDataUrl } from '../engine/export/exportManager.ts';
 import { addDaysISO, formatMoney, sanitizeFilename } from '../utils/formatters.ts';
@@ -97,7 +99,7 @@ import { openCatalogModal } from './modals/CatalogModal.ts';
 import { openApplyTemplateModal } from './modals/ApplyTemplateModal.ts';
 import { openSavedPreferencesModal } from './modals/SavedPreferencesModal.ts';
 
-export type SidebarTab = 'templates' | 'invoices' | 'item-manager' | 'elements' | 'sections' | 'data' | 'fonts' | 'uploads' | 'brand' | 'saved';
+export type SidebarTab = 'projects' | 'templates' | 'invoices' | 'item-manager' | 'elements' | 'sections' | 'data' | 'fonts' | 'uploads' | 'brand' | 'saved';
 
 export class LeftSidebar {
   public root: HTMLElement;
@@ -123,6 +125,7 @@ export class LeftSidebar {
   private fontManagerView: FontManagerView;
   private invoiceManagerView: InvoiceManagerView;
   private itemManagerView: ItemManagerView;
+  private projectsView: ProjectsView;
 
   constructor(
     parent: HTMLElement,
@@ -133,6 +136,7 @@ export class LeftSidebar {
     private onOpenBackgroundSettings?: (onDone?: () => void) => void,
     private onDrawerStateChange?: (open: boolean) => void,
     private onOpenExportModal?: () => void,
+    private onProjectSwitched?: () => void,
   ) {
     this.root = el('div', 'eis-left-panel no-print');
     this.rail.setAttribute('aria-label', 'Studio tools');
@@ -187,8 +191,27 @@ export class LeftSidebar {
       this.store,
       this.notify,
       snapshot => {
-        this.store.mutate(w => { w.invoice.items.push(snapshot); }, { scope: 'data', recalc: true });
+        this.store.mutate(w => {
+          const skuKey = (snapshot.sku || '').trim().toLowerCase();
+          const descKey = (snapshot.description || '').trim().toLowerCase();
+          const existing = w.invoice.items.find(li => {
+            if (skuKey && (li.sku || '').trim().toLowerCase() === skuKey) return true;
+            if (!skuKey && descKey && (li.description || '').trim().toLowerCase() === descKey) return true;
+            return false;
+          });
+          if (existing) {
+            existing.quantity = Number(((existing.quantity || 0) + (snapshot.quantity || 1)).toFixed(3));
+          } else {
+            w.invoice.items.push(snapshot);
+          }
+        }, { scope: 'data', recalc: true });
       },
+    );
+
+    this.projectsView = new ProjectsView(
+      this.store,
+      this.notify,
+      () => this.onProjectSwitched?.(),
     );
 
     this.renderRail();
@@ -214,6 +237,26 @@ export class LeftSidebar {
     this.setDrawerOpen(true);
     this.renderRail();
     this.fontManagerView.openTestingWith(family);
+  }
+
+  openDataSubTab(sub: 'parties' | 'items' | 'columns' | 'billing', focusTarget?: string): void {
+    this.dataSubTab = sub;
+    this.setTab('data', false);
+    if (focusTarget) {
+      requestAnimationFrame(() => {
+        const target = this.drawer.querySelector<HTMLElement>(`[data-focus-target="${focusTarget}"]`);
+        if (!target) return;
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        target.classList.remove('eis-focus-pulse');
+        void target.offsetWidth;
+        target.classList.add('eis-focus-pulse');
+        setTimeout(() => target.classList.remove('eis-focus-pulse'), 1600);
+        const inp = target.matches('input, textarea, select')
+          ? target
+          : target.querySelector<HTMLElement>('input, textarea, select');
+        inp?.focus({ preventScroll: true });
+      });
+    }
   }
 
   setTab(tab: SidebarTab, toggleIfSame = false): void {
@@ -257,6 +300,7 @@ export class LeftSidebar {
   private renderRail(): void {
     this.rail.replaceChildren();
     const tabs: [SidebarTab, string, typeof LayoutGrid][] = [
+      ['projects', 'Projects', FolderKanban],
       ['templates', 'Templates', LayoutGrid],
       ['elements', 'Elements', Shapes],
       ['sections', 'Sections', ListChecks],
@@ -291,7 +335,11 @@ export class LeftSidebar {
         : 0;
 
     this.drawer.replaceChildren();
-    if (this.activeTab === 'templates') this.renderTemplates();
+    if (this.activeTab === 'projects') {
+      this.drawerHeader('Projects', 'Manage multiple invoice workspaces with shared items, assets & invoices.');
+      this.projectsView.render(this.drawer);
+    }
+    else if (this.activeTab === 'templates') this.renderTemplates();
     else if (this.activeTab === 'invoices') {
       this.drawerHeader('Invoices', 'Search, filter, archive, reopen, and track exported invoices offline.');
       this.invoiceManagerView.render(this.drawer);
@@ -914,6 +962,7 @@ export class LeftSidebar {
       body.append(meta);
 
       const logoCard = el('div', 'eis-section-block');
+      logoCard.dataset.focusTarget = 'logo';
       logoCard.append(el('div', 'eis-field-label', 'Logo / Branding'));
       const logoPreviewRow = el('div', 'eis-logo-editor-row');
       const logoThumb = el('img', 'eis-logo-preview-thumb');
@@ -956,6 +1005,7 @@ export class LeftSidebar {
       body.append(logoCard);
 
       const biz = el('div', 'eis-section-block');
+      biz.dataset.focusTarget = 'company';
       biz.append(el('div', 'eis-field-label', 'Company / Seller'));
       biz.append(
         fieldWrap('Business Name', textInput(inv.business.name, v => this.store.mutate(w => { w.invoice.business.name = v; }, { scope: 'visual', coalesceKey: 'b.name' }))),
@@ -969,6 +1019,7 @@ export class LeftSidebar {
       body.append(biz);
 
       const cli = el('div', 'eis-section-block');
+      cli.dataset.focusTarget = 'customer';
       cli.append(el('div', 'eis-field-label', 'Customer / Bill To & Ship To'));
       cli.append(
         fieldWrap('Customer Name', textInput(inv.client.name, v => this.store.mutate(w => { w.invoice.client.name = v; }, { scope: 'visual', coalesceKey: 'c.name' }))),
@@ -979,7 +1030,9 @@ export class LeftSidebar {
           w.invoice.client.shippingAddress = v;
           if (v.trim()) w.invoice.sections['shipping-address'].visible = true;
         }, { scope: 'visual', coalesceKey: 'c.ship' }), 2)),
-        fieldWrap('Contact / Email', textInput(inv.client.email, v => this.store.mutate(w => { w.invoice.client.email = v; }, { scope: 'visual', coalesceKey: 'c.em' }))),
+        fieldWrap('Contact Person', textInput(inv.client.contact, v => this.store.mutate(w => { w.invoice.client.contact = v; }, { scope: 'visual', coalesceKey: 'c.ct' }))),
+        fieldWrap('Phone', textInput(inv.client.phone, v => this.store.mutate(w => { w.invoice.client.phone = v; }, { scope: 'visual', coalesceKey: 'c.ph' }))),
+        fieldWrap('Email', textInput(inv.client.email, v => this.store.mutate(w => { w.invoice.client.email = v; }, { scope: 'visual', coalesceKey: 'c.em' }))),
       );
       body.append(cli);
     } else if (this.dataSubTab === 'items') {
@@ -1299,7 +1352,7 @@ export class LeftSidebar {
 
       const wordsChk = el('input'); wordsChk.type = 'checkbox'; wordsChk.checked = Boolean(set.showAmountInWords);
       wordsChk.addEventListener('change', () => this.store.mutate(w => { w.invoice.settings.showAmountInWords = wordsChk.checked; }, { scope: 'visual' }));
-      const wordsLbl = el('label', 'eis-check-row'); wordsLbl.append(wordsChk, el('span', '', 'Show Amount in Words (EN / বাংলা)'));
+      const wordsLbl = el('label', 'eis-check-row'); wordsLbl.append(wordsChk, el('span', '', 'Show Amount in Words (EN)'));
 
       const inclChk = el('input'); inclChk.type = 'checkbox'; inclChk.checked = set.taxInclusive;
       inclChk.addEventListener('change', () => this.store.mutate(w => { w.invoice.settings.taxInclusive = inclChk.checked; }, { scope: 'data' }));
@@ -1311,7 +1364,17 @@ export class LeftSidebar {
       body.append(wordsLbl, inclLbl, cnLbl);
 
       const bank = el('div', 'eis-section-block');
+      bank.dataset.focusTarget = 'bank';
       bank.append(el('div', 'eis-field-label', 'International Wire, SWIFT / BIC & IBAN'));
+      const notesWrap = fieldWrap('Notes', textArea(set.notes, v => this.store.mutate(w => { w.invoice.settings.notes = v; }, { scope: 'visual', coalesceKey: 'notes' }), 2));
+      notesWrap.dataset.focusTarget = 'notes';
+      const termsWrap = fieldWrap('Terms & Conditions', textArea(set.terms, v => this.store.mutate(w => {
+        w.invoice.settings.terms = v;
+        if (v.trim()) w.invoice.sections['terms-conditions'].visible = true;
+      }, { scope: 'visual', coalesceKey: 'terms' }), 2));
+      termsWrap.dataset.focusTarget = 'terms';
+      const footerWrap = fieldWrap('Footer Text', textInput(set.footerText, v => this.store.mutate(w => { w.invoice.settings.footerText = v; }, { scope: 'visual', coalesceKey: 'ftr' })));
+      footerWrap.dataset.focusTarget = 'footer';
       bank.append(
         fieldWrap('Bank Name', textInput(inv.business.bankName, v => this.store.mutate(w => { w.invoice.business.bankName = v; }, { scope: 'visual', coalesceKey: 'bn' }))),
         fieldWrap('Account Name', textInput(inv.business.accountName, v => this.store.mutate(w => { w.invoice.business.accountName = v; }, { scope: 'visual', coalesceKey: 'an' }))),
@@ -1330,12 +1393,9 @@ export class LeftSidebar {
           if (v.trim()) w.invoice.sections['qr-code'].visible = true;
         }, { scope: 'visual', coalesceKey: 'qr' }))),
         fieldWrap('Payment Instructions', textArea(inv.business.paymentInstructions, v => this.store.mutate(w => { w.invoice.business.paymentInstructions = v; }, { scope: 'visual', coalesceKey: 'pi' }), 2)),
-        fieldWrap('Notes', textArea(set.notes, v => this.store.mutate(w => { w.invoice.settings.notes = v; }, { scope: 'visual', coalesceKey: 'notes' }), 2)),
-        fieldWrap('Terms & Conditions', textArea(set.terms, v => this.store.mutate(w => {
-          w.invoice.settings.terms = v;
-          if (v.trim()) w.invoice.sections['terms-conditions'].visible = true;
-        }, { scope: 'visual', coalesceKey: 'terms' }), 2)),
-        fieldWrap('Footer Text', textInput(set.footerText, v => this.store.mutate(w => { w.invoice.settings.footerText = v; }, { scope: 'visual', coalesceKey: 'ftr' }))),
+        notesWrap,
+        termsWrap,
+        footerWrap,
       );
       const clauseBox = el('div', 'eis-section-block');
       clauseBox.append(el('div', 'eis-field-label', 'Reusable Legal Clauses'));
