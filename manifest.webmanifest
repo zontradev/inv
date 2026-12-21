@@ -1,0 +1,18 @@
+{
+  "name": "Elite Invoice Studio",
+  "short_name": "Invoice Studio",
+  "description": "Offline-first professional invoice design, calculation, and billing studio.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eaeef3",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./EliteStartLogo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

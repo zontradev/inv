@@ -1,0 +1,24 @@
+{
+  "name": "elite-invoice-studio",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build && node scripts/publish.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --experimental-strip-types tests/calculations.test.ts && node --experimental-strip-types tests/engines.test.ts && node --experimental-strip-types tests/expansion.test.ts && node --experimental-strip-types tests/fonts.test.ts"
+  },
+  "dependencies": {
+    "lucide": "0.468.0",
+    "qrcode": "1.5.4"
+  },
+  "devDependencies": {
+    "@types/qrcode": "1.5.5",
+    "autoprefixer": "10.4.21",
+    "postcss": "8.5.6",
+    "tailwindcss": "3.4.17",
+    "typescript": "5.8.3",
+    "vite": "6.3.5"
+  }
+}
