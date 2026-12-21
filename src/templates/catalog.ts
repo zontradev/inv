@@ -41,12 +41,27 @@ interface LayoutRecipe {
   pageBg?: string;
   pageGradient?: { type: 'linear' | 'radial'; angle: number; stops: { offset: number; color: string }[] };
   tablePreset: string;
+  exportDpi?: 96 | 150 | 200 | 300 | 480 | 600;
   tableStyle?: Partial<{
     headerBg: string;
     headerText: string;
+    rowHeightMm: number;
+    cellPaddingMm: number;
+    cellPaddingXMm: number;
+    cellPaddingYMm: number;
+    rowGapMm: number;
+    fontSizePt: number;
+    headerFontSizePt: number;
     borderStyle: 'horizontal' | 'grid' | 'outer' | 'none';
     useAltRows: boolean;
     headerRadiusMm: number;
+    tableRadiusMm: number;
+    showHorizontalLines: boolean;
+    horizontalLineWidthMm: number;
+    horizontalLineColor: string;
+    showVerticalLines: boolean;
+    verticalLineWidthMm: number;
+    verticalLineColor: string;
   }>;
   visibleSections?: SectionId[];
   title?: string;
@@ -695,6 +710,66 @@ const RECIPES: LayoutRecipe[] = [
     tableStyle: { borderStyle: 'grid', useAltRows: true },
     title: 'GLOBAL STATEMENT',
   },
+  {
+    id: 'tpl-enterprise-multi-group-a3',
+    name: 'Enterprise Multi-Group Wide (A3)',
+    category: 'Enterprise & International',
+    description: 'Wide ISO A3 landscape (420×297 mm) 600 DPI corporate billing statement built for multiple product groups, dual-row table spacing, SWIFT/IBAN, and executive approval.',
+    features: ['A3 Wide (420×297mm)', '600 DPI', 'Multi-Group Table', 'SWIFT / IBAN', 'Dual-Row Spacing'],
+    format: 'A3',
+    orientation: 'landscape',
+    paletteId: 'obsidian',
+    pairingId: 'inter',
+    variant: 'executive-banner',
+    tablePreset: 'sku-enterprise',
+    exportDpi: 600,
+    visibleSections: ['shipping-address', 'swift-bic', 'iban', 'company-stamp', 'qr-code', 'terms-conditions', 'amount-paid', 'outstanding-balance'],
+    tableStyle: {
+      borderStyle: 'grid',
+      useAltRows: true,
+      rowHeightMm: 10.0,
+      cellPaddingXMm: 3.0,
+      cellPaddingYMm: 2.4,
+      rowGapMm: 0.4,
+      fontSizePt: 9.4,
+      headerFontSizePt: 8.8,
+      showHorizontalLines: true,
+      showVerticalLines: true,
+      headerRadiusMm: 1.2,
+      tableRadiusMm: 1.2,
+    },
+    title: 'MULTI-GROUP CORPORATE INVOICE',
+  },
+  {
+    id: 'tpl-delight-vertical-a4',
+    name: 'Delight Vertical Ledger',
+    category: 'Professional Business',
+    description: 'Clean executive invoice with crisp built-in vertical column lines, balanced horizontal dividers, and rounded table corners.',
+    features: ['Vertical Columns', 'Rounded Grid', '300 DPI', 'Multi-Group Ready'],
+    format: 'A4',
+    orientation: 'portrait',
+    paletteId: 'emerald',
+    pairingId: 'inter',
+    variant: 'framed-ledger',
+    tablePreset: 'qty-price',
+    exportDpi: 300,
+    visibleSections: ['logo', 'shipping-address', 'terms-conditions', 'company-stamp', 'qr-code'],
+    tableStyle: {
+      borderStyle: 'grid',
+      useAltRows: true,
+      showHorizontalLines: true,
+      horizontalLineWidthMm: 0.25,
+      showVerticalLines: true,
+      verticalLineWidthMm: 0.25,
+      verticalLineColor: '#cbd5e1',
+      headerRadiusMm: 1.6,
+      tableRadiusMm: 1.6,
+      rowHeightMm: 8.8,
+      cellPaddingXMm: 2.6,
+      cellPaddingYMm: 2.0,
+    },
+    title: 'DELIGHT INVOICE',
+  },
 ];
 
 export function buildBuiltInTemplates(): TemplateDocument[] {
@@ -709,6 +784,10 @@ export function buildBuiltInTemplates(): TemplateDocument[] {
     doc.heightMm = dims.heightMm;
     if (recipe.pageBg) doc.backgroundColor = recipe.pageBg;
     if (recipe.pageGradient) doc.backgroundGradient = structuredClone(recipe.pageGradient);
+    if (recipe.exportDpi) {
+      doc.exportSettings.resolutionPreset = recipe.exportDpi;
+      doc.exportSettings.dpi = recipe.exportDpi;
+    }
 
     const table = createTableConfig(brand, recipe.tablePreset);
     if (recipe.tableStyle) {

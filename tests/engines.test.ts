@@ -41,7 +41,7 @@ assert.ok(a0Plan480.effectiveDpi <= maxA0);
 assert.equal(a0Plan480.requiresTiling, true);
 
 // 3. Built-in template catalog check
-assert.equal(BUILT_IN_TEMPLATES.length, 24);
+assert.equal(BUILT_IN_TEMPLATES.length, 26);
 for (const tpl of BUILT_IN_TEMPLATES) {
   assert.ok(tpl.elements.length >= 6, `Template ${tpl.metadata.name} should have real layout elements`);
   assert.ok(tpl.table.columns.filter(c => c.visible).length >= 3, `Template ${tpl.metadata.name} should have visible columns`);

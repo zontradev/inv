@@ -456,12 +456,47 @@ function drawTable(
 
   // Rows
   const bw = Math.max(0.5, st.borderWidthMm * s);
+  const showH = st.showHorizontalLines ?? (st.borderStyle === 'horizontal' || st.borderStyle === 'grid');
+  const showV = st.showVerticalLines ?? (st.borderStyle === 'grid');
+  const hColor = st.horizontalLineColor || st.borderColor;
+  const hWidth = Math.max(0.4, (st.horizontalLineWidthMm ?? st.borderWidthMm) * s);
+  const vColor = st.verticalLineColor || st.borderColor;
+  const vWidth = Math.max(0.4, (st.verticalLineWidthMm ?? st.borderWidthMm) * s);
+  const tableRadiusPx = Math.max(0, (st.tableRadiusMm ?? 0) * s);
+  const groupBannerH = 5.6 * s;
 
   for (let i = slice.startRow; i < slice.endRow; i++) {
     const item = invoice.items[i];
     const calcLine = calc.lines[i];
     if (!item || !calcLine) continue;
-    const rhMm = slice.rowHeights[i - slice.startRow] ?? st.rowHeightMm;
+    const prevGroup = i > slice.startRow ? (invoice.items[i - 1]?.groupName || '') : '';
+    const curGroup = item.groupName || '';
+    const needsGroupBanner = Boolean(curGroup && curGroup !== prevGroup);
+
+    if (needsGroupBanner) {
+      ctx.save();
+      ctx.fillStyle = st.altRowBg && st.altRowBg !== '#ffffff' ? st.altRowBg : '#f1f5f9';
+      ctx.fillRect(x0, y, wTotal, groupBannerH);
+      ctx.strokeStyle = st.borderColor;
+      ctx.lineWidth = bw;
+      ctx.beginPath();
+      ctx.moveTo(x0, y + groupBannerH);
+      ctx.lineTo(x0 + wTotal, y + groupBannerH);
+      ctx.stroke();
+      ctx.fillStyle = st.headerBg && st.headerBg !== '#ffffff' ? st.headerBg : st.textColor;
+      ctx.font = makeFont(hdrFontFamily, Math.max(6, st.headerFontSizePt) * PT_TO_MM * s, 700);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(curGroup.toUpperCase(), x0 + padX, y + groupBannerH / 2, Math.max(10, wTotal - padX * 2));
+      ctx.restore();
+      if (collector) {
+        collector.push({ text: curGroup, xMm: x0 / s + (st.cellPaddingXMm ?? st.cellPaddingMm), yMm: y / s + 1, fontSizePt: st.headerFontSizePt });
+      }
+      y += groupBannerH;
+    }
+
+    const totalRhMm = slice.rowHeights[i - slice.startRow] ?? st.rowHeightMm;
+    const rhMm = Math.max(st.rowHeightMm, totalRhMm - (needsGroupBanner ? 5.6 : 0));
     const rh = rhMm * s;
 
     ctx.fillStyle = st.useAltRows && (i - slice.startRow) % 2 === 1 ? st.altRowBg : st.rowBg;
@@ -497,9 +532,9 @@ function drawTable(
         }
       });
 
-      if (st.borderStyle === 'grid' && ci < cols.length - 1) {
-        ctx.strokeStyle = st.borderColor;
-        ctx.lineWidth = bw;
+      if (showV && ci < cols.length - 1) {
+        ctx.strokeStyle = vColor;
+        ctx.lineWidth = vWidth;
         ctx.beginPath();
         ctx.moveTo(cx + cw, y);
         ctx.lineTo(cx + cw, y + rh);
@@ -508,9 +543,9 @@ function drawTable(
       cx += cw;
     });
 
-    if (st.borderStyle === 'horizontal' || st.borderStyle === 'grid') {
-      ctx.strokeStyle = st.borderColor;
-      ctx.lineWidth = bw;
+    if (showH) {
+      ctx.strokeStyle = hColor;
+      ctx.lineWidth = hWidth;
       ctx.beginPath();
       ctx.moveTo(x0, y + rh);
       ctx.lineTo(x0 + wTotal, y + rh);
@@ -519,10 +554,13 @@ function drawTable(
     y += rh + (i < slice.endRow - 1 ? rowGap : 0);
   }
 
-  if (st.borderStyle === 'outer' || st.borderStyle === 'grid') {
+  if (st.borderStyle === 'outer' || st.borderStyle === 'grid' || tableRadiusPx > 0.2) {
+    ctx.save();
     ctx.strokeStyle = st.borderColor;
     ctx.lineWidth = bw;
-    ctx.strokeRect(x0, slice.tableY * s, wTotal, y - slice.tableY * s);
+    roundedRectPath(ctx, x0, slice.tableY * s, wTotal, y - slice.tableY * s, tableRadiusPx);
+    ctx.stroke();
+    ctx.restore();
   }
 }
 

@@ -35,10 +35,12 @@ import { TopBar } from './components/TopBar.ts';
 import { LeftSidebar } from './components/LeftSidebar.ts';
 import { RightInspector } from './components/RightInspector.ts';
 import { PageManager } from './components/PageManager.ts';
+import { ResponsiveShell } from './components/ResponsiveShell.ts';
 import { btn, el } from './components/dom.ts';
 import { openDocumentSizeModal } from './components/modals/DocumentSizeModal.ts';
 import { openExportModal } from './components/modals/ExportModal.ts';
 import { openSaveChangesModal } from './components/modals/SaveModal.ts';
+import { openConfirmDialog } from './components/modals/CustomDialog.ts';
 import type { StudioWorkspace, TemplateDocument } from './types/template.ts';
 
 const root = document.querySelector<HTMLElement>('#app');
@@ -129,23 +131,29 @@ function saveBackupNow(): void {
 }
 
 function createNewInvoice(): void {
-  if (!confirm('Start a new invoice using the current template design?')) return;
-  store.mutate(w => {
-    const n = Number(w.invoice.number.match(/\d+$/)?.[0] ?? 1) + 1;
-    w.invoice.number = `INV-${new Date().getFullYear()}-${String(n).padStart(4, '0')}`;
-    w.invoice.po = '';
-    w.invoice.reference = '';
-    w.invoice.settings.amountPaid = 0;
-    w.invoice.settings.discount = 0;
-    w.invoice.settings.shipping = 0;
-    w.invoice.items = [{
-      id: createId('item'),
-      description: 'New product or service',
-      sku: '', barcode: '', unit: 'pcs', quantity: 1, price: 0, discount: 0, discountType: 'amount', tax: null, customValues: {},
-    }];
-  }, { scope: 'data', recalc: true });
-  editor.setPage(0);
-  notify('New invoice created with current design');
+  void openConfirmDialog({
+    title: 'New Invoice',
+    message: 'Start a new invoice using the current template design? Unsaved line items on this sheet will be reset.',
+    confirmLabel: 'Create New',
+  }).then(ok => {
+    if (!ok) return;
+    store.mutate(w => {
+      const n = Number(w.invoice.number.match(/\d+$/)?.[0] ?? 1) + 1;
+      w.invoice.number = `INV-${new Date().getFullYear()}-${String(n).padStart(4, '0')}`;
+      w.invoice.po = '';
+      w.invoice.reference = '';
+      w.invoice.settings.amountPaid = 0;
+      w.invoice.settings.discount = 0;
+      w.invoice.settings.shipping = 0;
+      w.invoice.items = [{
+        id: createId('item'),
+        description: 'New product or service',
+        sku: '', barcode: '', unit: 'pcs', quantity: 1, price: 0, discount: 0, discountType: 'amount', tax: null, customValues: {},
+      }];
+    }, { scope: 'data', recalc: true });
+    editor.setPage(0);
+    notify('New invoice created with current design');
+  });
 }
 
 const topBar = new TopBar(root, store, {
@@ -175,6 +183,13 @@ const topBar = new TopBar(root, store, {
       refreshChrome();
     });
   },
+  onToggleInspector: () => {
+    const next = !inspector.panelOpen;
+    if (responsive?.isOverlayMode() && next) {
+      sidebar.setDrawerOpen(false);
+    }
+    inspector.setPanelOpen(next);
+  },
 });
 
 const workspace = el('main', 'eis-workspace');
@@ -191,13 +206,28 @@ const sbStats = el('span', 'eis-num', '');
 const sbEngine = el('span', 'eis-engine-badge', 'Decimal-Exact Engine');
 const pagerLabel = el('span', 'eis-num eis-pager-label', '1 / 1');
 
+let responsive: ResponsiveShell | null = null;
+
 const sidebar = new LeftSidebar(
   workspace,
   store,
   notify,
-  () => editor.fitToViewport(),
+  () => {
+    if (responsive?.isOverlayMode()) sidebar.setDrawerOpen(false);
+    editor.fitToViewport();
+  },
   (wMm, hMm) => editor.getSmartInsertionPoint(wMm, hMm),
   onDone => inspector.openBackgroundSettings(onDone),
+  open => {
+    if (!responsive) return;
+    if (responsive.isOverlayMode()) {
+      if (open) inspector.setPanelOpen(false);
+      root.classList.toggle('drawer-overlay-open', open || inspector.panelOpen);
+      responsive.setBackdropVisible(open || inspector.panelOpen);
+    }
+    if (!open && responsive.mode === 'mobile') responsive.setActiveNav('canvas');
+  },
+  () => openExportModal(store, editor.viewport.activePage, notify),
 );
 workspace.append(centerCol);
 
@@ -253,7 +283,87 @@ const pageManager = new PageManager(
   notify,
 );
 
-const inspector = new RightInspector(workspace, store, editor, notify, fam => sidebar.openFontTesting(fam));
+const inspector = new RightInspector(
+  workspace,
+  store,
+  editor,
+  notify,
+  fam => sidebar.openFontTesting(fam),
+  open => {
+    if (!responsive) return;
+    if (responsive.isOverlayMode()) {
+      if (open) sidebar.setDrawerOpen(false);
+      root.classList.toggle('drawer-overlay-open', open || sidebar.isDrawerOpen());
+      responsive.setBackdropVisible(open || sidebar.isDrawerOpen());
+      if (responsive.mode === 'mobile') responsive.setActiveNav(open ? 'props' : 'canvas');
+    } else {
+      requestAnimationFrame(() => editor.fitToViewport());
+    }
+  },
+);
+
+responsive = new ResponsiveShell(root, workspace, {
+  onSelectTab: tab => {
+    inspector.setPanelOpen(false);
+    sidebar.setTab(tab, false);
+    if (responsive?.mode === 'mobile') {
+      const key = ['templates', 'elements', 'data'].includes(tab) ? tab : 'more';
+      responsive.setActiveNav(key);
+    }
+  },
+  onToggleProps: () => {
+    const next = !inspector.panelOpen;
+    if (next) sidebar.setDrawerOpen(false);
+    inspector.setPanelOpen(next);
+  },
+  onCloseAllOverlays: () => {
+    sidebar.setDrawerOpen(false);
+    inspector.setPanelOpen(false);
+    root.classList.remove('drawer-overlay-open');
+    responsive?.setBackdropVisible(false);
+    if (responsive?.mode === 'mobile') responsive.setActiveNav('canvas');
+  },
+  onOpenSize: () => openDocumentSizeModal(store, notify),
+  onOpenExport: () => openExportModal(store, editor.viewport.activePage, notify),
+  onPrint: () => { void printStudioDocument(store.state, store.calculation); },
+  onSave: saveBackupNow,
+  onImport: () => fileInput.click(),
+  onNew: createNewInvoice,
+  onFitPage: () => editor.fitToViewport(),
+  onFitWidth: () => editor.fitWidthToViewport(),
+  onOpenStorage: () => {
+    openStorageModal(store, notify, () => {
+      editor.recomputePages();
+      editor.fitToViewport();
+      editor.requestRender();
+      inspector.render();
+      pageManager.render();
+      sidebar.renderDrawer();
+      refreshChrome();
+    });
+  },
+  onModeChange: (mode, _prev, shell) => {
+    if (mode === 'mobile' || mode === 'tablet') {
+      sidebar.setDrawerOpen(false);
+      inspector.setPanelOpen(false);
+      root.classList.remove('drawer-overlay-open');
+      shell.setBackdropVisible(false);
+      if (mode === 'mobile') shell.setActiveNav('canvas');
+    } else if (mode === 'laptop') {
+      sidebar.setDrawerOpen(false);
+      inspector.setPanelOpen(true);
+      root.classList.remove('drawer-overlay-open');
+      shell.setBackdropVisible(false);
+    } else {
+      sidebar.setDrawerOpen(true);
+      inspector.setPanelOpen(true);
+      root.classList.remove('drawer-overlay-open');
+      shell.setBackdropVisible(false);
+    }
+    requestAnimationFrame(() => editor.fitToViewport());
+  },
+});
+
 statusBar.append(sbPage, el('span', 'eis-vdiv-sm'), sbSize, el('span', 'eis-vdiv-sm'), sbStats, el('div', 'eis-spacer'), sbCursor, el('span', 'eis-vdiv-sm'), sbEngine);
 root.append(workspace, statusBar);
 

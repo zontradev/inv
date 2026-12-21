@@ -44,6 +44,8 @@ export class EditorController {
   private rafId = 0;
   private dirty = true;
   private clipboard: CanvasElement[] = [];
+  private activeTouches = new Map<number, { x: number; y: number }>();
+  private pinchState: { startDist: number; startZoom: number; startMidX: number; startMidY: number; startPanX: number; startPanY: number } | null = null;
   private resizeObs: ResizeObserver;
   private unsubs: (() => void)[] = [];
 
@@ -70,6 +72,7 @@ export class EditorController {
 
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'editor-canvas';
+    this.canvas.tabIndex = 0;
     const ctx = this.canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Could not initialize 2D canvas.');
     this.ctx = ctx;
@@ -159,8 +162,11 @@ export class EditorController {
 
   fitToViewport(): void {
     const doc = this.store.state.document;
-    const availW = Math.max(180, this.scrollWrap.clientWidth - 72);
-    const availH = Math.max(180, this.scrollWrap.clientHeight - 104);
+    const isCompact = this.scrollWrap.clientWidth < 700;
+    const padX = isCompact ? 20 : 72;
+    const padY = isCompact ? 76 : 104;
+    const availW = Math.max(140, this.scrollWrap.clientWidth - padX);
+    const availH = Math.max(160, this.scrollWrap.clientHeight - padY);
     const pageCssW = doc.widthMm * MM_TO_CSS_PX;
     const pageCssH = doc.heightMm * MM_TO_CSS_PX;
     const fitZoom = Math.max(0.15, Math.min(1.6, availW / pageCssW, availH / pageCssH));
@@ -172,6 +178,24 @@ export class EditorController {
     this.scrollWrap.scrollTop = 0;
     this.cb.onZoomChange(fitZoom);
     this.applyStageTransform();
+  }
+
+  fitWidthToViewport(): void {
+    const doc = this.store.state.document;
+    const isCompact = this.scrollWrap.clientWidth < 700;
+    const padX = isCompact ? 16 : 64;
+    const availW = Math.max(140, this.scrollWrap.clientWidth - padX);
+    const pageCssW = doc.widthMm * MM_TO_CSS_PX;
+    const nextZoom = Math.max(0.15, Math.min(2.2, availW / pageCssW));
+    this.viewport.fitMode = false;
+    this.viewport.zoom = nextZoom;
+    this.viewport.panX = 0;
+    const vh = this.scrollWrap.clientHeight || 600;
+    const cssH = doc.heightMm * this.pxPerMmCss;
+    this.viewport.panY = cssH > vh ? Math.max(0, (cssH - vh) / 2 - 12) : 0;
+    this.cb.onZoomChange(nextZoom);
+    this.applyStageTransform();
+    this.requestRender();
   }
 
   private applyStageTransform(): void {
@@ -469,7 +493,7 @@ export class EditorController {
     };
   }
 
-  private hitTestHandle(mmX: number, mmY: number): { el: CanvasElement; handle: string } | null {
+  private hitTestHandle(mmX: number, mmY: number, isTouch = false): { el: CanvasElement; handle: string } | null {
     const primary = this.store.getPrimarySelected();
     if (!primary || primary.locked || this.store.selectedIds.length !== 1) return null;
     const plan = this.pages[this.viewport.activePage];
@@ -479,8 +503,9 @@ export class EditorController {
     const handles = getHandlePositions(drawEl, s);
     const px = mmX * s;
     const py = mmY * s;
+    const radius = isTouch ? 18 : 9;
     for (const h of handles) {
-      if (Math.hypot(px - h.x, py - h.y) <= 8) return { el: primary, handle: h.id };
+      if (Math.hypot(px - h.x, py - h.y) <= radius) return { el: primary, handle: h.id };
     }
     return null;
   }
@@ -661,7 +686,55 @@ export class EditorController {
       this.renderRulers();
     };
 
+    const startPinchIfReady = () => {
+      if (this.activeTouches.size < 2) return;
+      const pts = [...this.activeTouches.values()];
+      const a = pts[0]!;
+      const b = pts[1]!;
+      const dist = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+      this.pinchState = {
+        startDist: dist,
+        startZoom: this.viewport.zoom,
+        startMidX: (a.x + b.x) / 2,
+        startMidY: (a.y + b.y) / 2,
+        startPanX: this.viewport.panX,
+        startPanY: this.viewport.panY,
+      };
+      this.guides = [];
+      this.drag = { type: 'none' };
+    };
+
+    const updatePinch = () => {
+      if (!this.pinchState || this.activeTouches.size < 2) return;
+      const pts = [...this.activeTouches.values()];
+      const a = pts[0]!;
+      const b = pts[1]!;
+      const dist = Math.max(10, Math.hypot(b.x - a.x, b.y - a.y));
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      const nextZoom = Math.max(0.15, Math.min(3.5, this.pinchState.startZoom * (dist / this.pinchState.startDist)));
+      this.viewport.fitMode = false;
+      this.viewport.zoom = nextZoom;
+      const clamped = this.clampPan(
+        this.pinchState.startPanX + (midX - this.pinchState.startMidX),
+        this.pinchState.startPanY + (midY - this.pinchState.startMidY),
+      );
+      this.viewport.panX = clamped.x;
+      this.viewport.panY = clamped.y;
+      this.cb.onZoomChange(nextZoom);
+      this.applyStageTransform();
+      this.requestRender();
+    };
+
     this.scrollWrap.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch') {
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.activeTouches.size >= 2) {
+          e.preventDefault();
+          startPinchIfReady();
+          return;
+        }
+      }
       if (e.button === 2 || e.button === 1 || (e.button === 0 && this.spacePressed)) {
         e.preventDefault();
         if (this.editingElementId) this.commitInlineEditor();
@@ -670,12 +743,24 @@ export class EditorController {
     });
 
     this.scrollWrap.addEventListener('pointermove', e => {
+      if (e.pointerType === 'touch' && this.activeTouches.has(e.pointerId)) {
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.pinchState && this.activeTouches.size >= 2) {
+          e.preventDefault();
+          updatePinch();
+          return;
+        }
+      }
       if (this.drag.type === 'pan') {
         movePan(e);
       }
     });
 
     const finishPan = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        this.activeTouches.delete(e.pointerId);
+        if (this.activeTouches.size < 2) this.pinchState = null;
+      }
       if (this.drag.type !== 'pan') return;
       this.scrollWrap.classList.remove('panning');
       try { this.scrollWrap.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -685,6 +770,14 @@ export class EditorController {
     this.scrollWrap.addEventListener('pointercancel', finishPan);
 
     this.canvas.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch') {
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.activeTouches.size >= 2) {
+          e.preventDefault();
+          startPinchIfReady();
+          return;
+        }
+      }
       if (this.editingElementId) this.commitInlineEditor();
       this.canvas.focus();
       const mm = this.pointerToMm(e.clientX, e.clientY);
@@ -700,7 +793,7 @@ export class EditorController {
         return;
       }
 
-      const hHit = this.hitTestHandle(mm.x, mm.y);
+      const hHit = this.hitTestHandle(mm.x, mm.y, e.pointerType === 'touch');
       if (hHit) {
         this.store.snapshotForDrag();
         if (hHit.handle === 'rot') {
@@ -745,6 +838,14 @@ export class EditorController {
     });
 
     this.canvas.addEventListener('pointermove', e => {
+      if (e.pointerType === 'touch' && this.activeTouches.has(e.pointerId)) {
+        this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.pinchState && this.activeTouches.size >= 2) {
+          e.preventDefault();
+          updatePinch();
+          return;
+        }
+      }
       const mm = this.pointerToMm(e.clientX, e.clientY);
       this.cb.onCursorMove(mm.x, mm.y);
 
@@ -862,7 +963,11 @@ export class EditorController {
       }
     });
 
-    const endDrag = () => {
+    const endDrag = (e?: PointerEvent) => {
+      if (e && e.pointerType === 'touch') {
+        this.activeTouches.delete(e.pointerId);
+        if (this.activeTouches.size < 2) this.pinchState = null;
+      }
       if (this.drag.type === 'marquee') {
         const x1 = Math.min(this.drag.startMmX, this.drag.curMmX);
         const y1 = Math.min(this.drag.startMmY, this.drag.curMmY);

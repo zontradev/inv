@@ -25,7 +25,7 @@ import {
 } from './storageHealth.ts';
 
 const DB_NAME = 'elite-invoice-studio-db';
-const DB_VERSION = 4;
+const DB_VERSION = 6;
 const STORE_WORKSPACE = 'workspace';
 const STORE_TEMPLATES = 'templates';
 const STORE_ASSETS = 'assets';
@@ -37,6 +37,13 @@ const STORE_FONTS = 'fonts';
 const STORE_BADGE_PRESETS = 'badgePresets';
 const STORE_PROJECTS = 'projects';
 const STORE_META = 'meta';
+export const STORE_INVOICES = 'invoices';
+export const STORE_INVOICE_EXPORTS = 'invoice_exports';
+export const STORE_INVOICE_ITEMS = 'invoice_items';
+export const STORE_ITEMS = 'items';
+export const STORE_ITEM_CATEGORIES = 'item_categories';
+export const STORE_SAVED_PREFERENCES = 'saved_preferences';
+export const STORE_SAVED_PREFERENCE_ITEMS = 'saved_preference_items';
 
 export interface SavedBadgePreset {
   id: string;
@@ -90,6 +97,52 @@ function openDb(): Promise<IDBDatabase | null> {
           projStore.createIndex('documentUpdatedAt', 'documentUpdatedAt', { unique: false });
         }
         if (!db.objectStoreNames.contains(STORE_META)) db.createObjectStore(STORE_META, { keyPath: 'key' });
+        if (!db.objectStoreNames.contains(STORE_INVOICES)) {
+          const s = db.createObjectStore(STORE_INVOICES, { keyPath: 'id' });
+          s.createIndex('invoiceNumber', 'invoiceNumber', { unique: false });
+          s.createIndex('paymentStatus', 'paymentStatus', { unique: false });
+          s.createIndex('lifecycleStatus', 'lifecycleStatus', { unique: false });
+          s.createIndex('currency', 'currency', { unique: false });
+          s.createIndex('updatedAt', 'updatedAt', { unique: false });
+          s.createIndex('issueDate', 'issueDate', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_INVOICE_EXPORTS)) {
+          const s = db.createObjectStore(STORE_INVOICE_EXPORTS, { keyPath: 'id' });
+          s.createIndex('invoiceId', 'invoiceId', { unique: false });
+          s.createIndex('format', 'format', { unique: false });
+          s.createIndex('exportedAt', 'exportedAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_INVOICE_ITEMS)) {
+          const s = db.createObjectStore(STORE_INVOICE_ITEMS, { keyPath: 'id' });
+          s.createIndex('invoiceId', 'invoiceId', { unique: false });
+          s.createIndex('sourceItemId', 'sourceItemId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_ITEMS)) {
+          const s = db.createObjectStore(STORE_ITEMS, { keyPath: 'id' });
+          s.createIndex('sku', 'sku', { unique: false });
+          s.createIndex('name', 'name', { unique: false });
+          s.createIndex('categoryId', 'categoryId', { unique: false });
+          s.createIndex('itemType', 'itemType', { unique: false });
+          s.createIndex('status', 'status', { unique: false });
+          s.createIndex('currency', 'currency', { unique: false });
+          s.createIndex('updatedAt', 'updatedAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_ITEM_CATEGORIES)) {
+          const s = db.createObjectStore(STORE_ITEM_CATEGORIES, { keyPath: 'id' });
+          s.createIndex('name', 'name', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_SAVED_PREFERENCES)) {
+          const s = db.createObjectStore(STORE_SAVED_PREFERENCES, { keyPath: 'id' });
+          s.createIndex('category', 'category', { unique: false });
+          s.createIndex('name', 'name', { unique: false });
+          s.createIndex('updatedAt', 'updatedAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_SAVED_PREFERENCE_ITEMS)) {
+          const s = db.createObjectStore(STORE_SAVED_PREFERENCE_ITEMS, { keyPath: 'id' });
+          s.createIndex('preferenceId', 'preferenceId', { unique: false });
+          s.createIndex('itemId', 'itemId', { unique: false });
+          s.createIndex('pref_item', ['preferenceId', 'itemId'], { unique: true });
+        }
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -717,6 +770,14 @@ export const localStorageRepository: StorageRepository = {
   deleteFont: deleteApprovedFont,
   exportBackup: exportLocalBackup,
 };
+
+export function openStudioDb(): Promise<IDBDatabase | null> {
+  return openDb();
+}
+
+export function getDbStoreBlobName(): string {
+  return STORE_ASSET_BLOBS;
+}
 
 export function downloadJson(filename: string, data: unknown): void {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });

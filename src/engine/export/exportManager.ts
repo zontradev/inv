@@ -101,7 +101,7 @@ export async function exportStudioDocument(
   calc: CalculationResult,
   activePage: number,
   onProgress?: (label: string) => void,
-): Promise<{ filename: string; bytes: number; pagesExported: number; plan: ComputedExportPlan }> {
+): Promise<{ filename: string; bytes: number; pagesExported: number; plan: ComputedExportPlan; blob?: Blob }> {
   const settings = ws.document.exportSettings;
   const plan = computeExportPlan(ws.document, settings);
   const pages = paginateDocument(ws.document, ws.elements, ws.invoice, ws.table);
@@ -116,7 +116,7 @@ export async function exportStudioDocument(
     const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
     const filename = `${baseName}-p${p.pageIndex + 1}.svg`;
     downloadBlob(filename, blob);
-    return { filename, bytes: blob.size, pagesExported: 1, plan };
+    return { filename, bytes: blob.size, pagesExported: 1, plan, blob };
   }
 
   if (settings.format === 'png' || settings.format === 'jpeg') {
@@ -164,7 +164,7 @@ export async function exportStudioDocument(
   const pdfBlob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
   const filename = `${baseName}.pdf`;
   downloadBlob(filename, pdfBlob);
-  return { filename, bytes: pdfBlob.size, pagesExported: targetPages.length, plan };
+  return { filename, bytes: pdfBlob.size, pagesExported: targetPages.length, plan, blob: pdfBlob };
 }
 
 export async function printStudioDocument(ws: StudioWorkspace, calc: CalculationResult): Promise<void> {

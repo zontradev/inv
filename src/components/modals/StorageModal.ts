@@ -32,6 +32,7 @@ import { assetCache } from '../../engine/storage/assetCache.ts';
 import { fontManager } from '../../engine/fonts/fontManager.ts';
 import { sanitizeFilename } from '../../utils/formatters.ts';
 import { btn, el, lucideIcon } from '../dom.ts';
+import { openConfirmDialog } from './CustomDialog.ts';
 
 function formatTime(ts: number | null | undefined): string {
   if (!ts) return 'Never';
@@ -121,8 +122,14 @@ export function openStorageModal(
     );
     const actRow = el('div', 'eis-inline-row mt-2');
     const doRestore = async (mode: 'merge' | 'replace') => {
-      if (mode === 'replace' && !confirm('Replace your current local workspace, projects, and saved items with this backup? This cannot be undone.')) {
-        return;
+      if (mode === 'replace') {
+        const confirmed = await openConfirmDialog({
+          title: 'Replace Local Data',
+          message: 'Replace your current local workspace, projects, and saved items with this backup? This cannot be undone.',
+          confirmLabel: 'Replace Data',
+          danger: true,
+        });
+        if (!confirmed) return;
       }
       const res = await applyBackupBundle(bundle, mode);
       if (!res.ok) {
@@ -275,10 +282,17 @@ export function openStorageModal(
         }
         if (projects.length > 1 && !isCurrent) {
           acts.append(btn('', () => {
-            if (!confirm(`Delete local project "${proj.name}"?`)) return;
-            void deleteProject(proj.id).then(() => {
-              notify(`Deleted "${proj.name}"`);
-              void refresh();
+            void openConfirmDialog({
+              title: 'Delete Local Project',
+              message: `Delete local project "${proj.name}"? This cannot be undone.`,
+              confirmLabel: 'Delete',
+              danger: true,
+            }).then(ok => {
+              if (!ok) return;
+              void deleteProject(proj.id).then(() => {
+                notify(`Deleted "${proj.name}"`);
+                void refresh();
+              });
             });
           }, { icon: Trash2, className: 'eis-icon-btn danger', title: 'Delete project', size: 12 }));
         }

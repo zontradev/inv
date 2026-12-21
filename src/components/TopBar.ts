@@ -11,6 +11,7 @@ import {
   Ruler,
   Save,
   ScanEye,
+  SlidersHorizontal,
   Undo2,
   Unlock,
 } from 'lucide';
@@ -31,6 +32,7 @@ export interface TopBarActions {
   onFit: () => void;
   onToggleLock: () => void;
   onOpenStorage?: () => void;
+  onToggleInspector?: () => void;
 }
 
 export class TopBar {
@@ -41,6 +43,8 @@ export class TopBar {
   private zoomReadout = el('span', 'eis-zoom-val eis-num', '78%');
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
+  private mobUndoBtn: HTMLButtonElement;
+  private mobRedoBtn: HTMLButtonElement;
   private lockBtn: HTMLButtonElement;
 
   constructor(parent: HTMLElement, private store: StudioStore, actions: TopBarActions) {
@@ -83,18 +87,29 @@ export class TopBar {
     );
 
     const right = el('div', 'eis-topbar-right');
+    this.mobUndoBtn = btn('', actions.onUndo, { icon: Undo2, className: 'eis-icon-btn eis-tb-mob-only', title: 'Undo (Ctrl+Z)', size: 15 });
+    this.mobRedoBtn = btn('', actions.onRedo, { icon: Redo2, className: 'eis-icon-btn eis-tb-mob-only', title: 'Redo (Ctrl+Shift+Z)', size: 15 });
     this.lockBtn = btn('Unlocked', actions.onToggleLock, {
       icon: Unlock,
       className: 'eis-lock-btn',
       title: 'Lock canvas layout to prevent accidental edits (default unlocked)',
     });
+    const inspToggleBtn = btn('', () => actions.onToggleInspector?.(), {
+      icon: SlidersHorizontal,
+      className: 'eis-icon-btn eis-topbar-insp-btn',
+      title: 'Toggle properties panel',
+      size: 16,
+    });
     right.append(
+      this.mobUndoBtn,
+      this.mobRedoBtn,
       this.lockBtn,
-      btn('New', actions.onNew, { icon: FilePlus2, className: 'eis-btn-ghost', title: 'New invoice (Ctrl+N)' }),
-      btn('Import', actions.onImport, { icon: FolderOpen, className: 'eis-btn-ghost', title: 'Import JSON backup or template (Ctrl+O)' }),
-      btn('Save', actions.onSave, { icon: Save, className: 'eis-btn', title: 'Save workspace & backup (Ctrl+S)' }),
-      btn('Print', actions.onPrint, { icon: Printer, className: 'eis-btn', title: 'Print preview (Ctrl+P)' }),
-      btn('Export', actions.onOpenExport, { icon: Download, className: 'eis-btn-primary', title: 'Export PDF, PNG, JPEG or SVG (Ctrl+E)' }),
+      inspToggleBtn,
+      btn('New', actions.onNew, { icon: FilePlus2, className: 'eis-btn-ghost eis-tb-desktop', title: 'New invoice (Ctrl+N)' }),
+      btn('Import', actions.onImport, { icon: FolderOpen, className: 'eis-btn-ghost eis-tb-desktop', title: 'Import JSON backup or template (Ctrl+O)' }),
+      btn('Save', actions.onSave, { icon: Save, className: 'eis-btn eis-tb-laptop', title: 'Save workspace & backup (Ctrl+S)' }),
+      btn('Print', actions.onPrint, { icon: Printer, className: 'eis-btn eis-tb-desktop', title: 'Print preview (Ctrl+P)' }),
+      btn('Export', actions.onOpenExport, { icon: Download, className: 'eis-btn-primary eis-tb-export', title: 'Export PDF, PNG, JPEG or SVG (Ctrl+E)' }),
     );
 
     this.root.append(brand, middle, right);
@@ -128,8 +143,12 @@ export class TopBar {
     const dpiSpan = this.dpiBtn.querySelector('span');
     if (dpiSpan) dpiSpan.textContent = `${plan.effectiveDpi} DPI${plan.capped ? ' (Cap)' : ''}`;
 
-    this.undoBtn.disabled = !this.store.canUndo || this.store.canvasLocked;
-    this.redoBtn.disabled = !this.store.canRedo || this.store.canvasLocked;
+    const undoDisabled = !this.store.canUndo || this.store.canvasLocked;
+    const redoDisabled = !this.store.canRedo || this.store.canvasLocked;
+    this.undoBtn.disabled = undoDisabled;
+    this.redoBtn.disabled = redoDisabled;
+    this.mobUndoBtn.disabled = undoDisabled;
+    this.mobRedoBtn.disabled = redoDisabled;
 
     const locked = this.store.canvasLocked;
     this.lockBtn.classList.toggle('locked', locked);

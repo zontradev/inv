@@ -3,6 +3,7 @@ import type { StudioStore } from '../../state/studioStore.ts';
 import type { ExportFormat, ResolutionPreset } from '../../types/document.ts';
 import { RESOLUTION_PRESETS, computeExportPlan, computeMaxSafeDpi, formatUnit } from '../../engine/document/paperSizes.ts';
 import { validateDocumentLayout } from '../../engine/document/layoutReflow.ts';
+import { recordInvoiceExport } from '../../engine/storage/managersDb.ts';
 import { exportStudioDocument, printStudioDocument, renderThumbnailDataUrl } from '../../engine/export/exportManager.ts';
 import { paginateDocument } from '../../engine/canvas/paginateDocument.ts';
 import { renderPageToCanvas } from '../../engine/canvas/renderer.ts';
@@ -275,6 +276,15 @@ export function openExportModal(store: StudioStore, activePage: number, notify: 
         const res = await exportStudioDocument(store.state, store.calculation, previewPageIdx, msg => {
           progressLabel.textContent = msg;
         });
+        const maybeBlob = (res as { blob?: Blob }).blob;
+        void recordInvoiceExport(
+          store.state,
+          store.calculation.grandTotal,
+          store.state.document.exportSettings.format,
+          res.filename,
+          maybeBlob,
+          store.state.document.exportSettings.dpi,
+        ).catch(() => {});
         notify(`Exported ${res.filename} (${res.pagesExported} page${res.pagesExported > 1 ? 's' : ''}, ${(res.bytes / 1024).toFixed(0)} KB)`);
         dialog.close();
       } catch (err) {

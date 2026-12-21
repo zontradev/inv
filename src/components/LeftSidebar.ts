@@ -4,7 +4,10 @@ import {
   ArrowUp,
   BadgeCheck,
   Bookmark,
+  Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Circle,
   Columns3,
   Copy,
@@ -13,6 +16,7 @@ import {
   Eye,
   EyeOff,
   FilePlus2,
+  FileText,
   Heading,
   Hexagon,
   Image as ImageIcon,
@@ -21,6 +25,7 @@ import {
   ListChecks,
   Minus,
   MoreVertical,
+  Package,
   Palette,
   Pencil,
   PenTool,
@@ -36,6 +41,7 @@ import {
   Trash2,
   Type,
   Upload,
+  X,
 } from 'lucide';
 import type { StudioStore } from '../state/studioStore.ts';
 import type { CanvasElement, VectorIconName } from '../types/canvas.ts';
@@ -79,6 +85,8 @@ import {
   type SavedBadgePreset,
 } from '../engine/storage/indexedDb.ts';
 import { FontManagerView } from './FontManagerView.ts';
+import { InvoiceManagerView } from './InvoiceManagerView.ts';
+import { ItemManagerView } from './ItemManagerView.ts';
 import { reflowLayoutToDocument, validateDocumentLayout } from '../engine/document/layoutReflow.ts';
 import { renderThumbnailDataUrl } from '../engine/export/exportManager.ts';
 import { addDaysISO, formatMoney, sanitizeFilename } from '../utils/formatters.ts';
@@ -87,8 +95,9 @@ import { btn, el, fieldWrap, lucideIcon, numInput, selectInput, textArea, textIn
 import { openSignatureStudio } from './modals/SignatureModal.ts';
 import { openCatalogModal } from './modals/CatalogModal.ts';
 import { openApplyTemplateModal } from './modals/ApplyTemplateModal.ts';
+import { openSavedPreferencesModal } from './modals/SavedPreferencesModal.ts';
 
-export type SidebarTab = 'templates' | 'elements' | 'sections' | 'data' | 'fonts' | 'uploads' | 'brand' | 'saved';
+export type SidebarTab = 'templates' | 'invoices' | 'item-manager' | 'elements' | 'sections' | 'data' | 'fonts' | 'uploads' | 'brand' | 'saved';
 
 export class LeftSidebar {
   public root: HTMLElement;
@@ -107,10 +116,13 @@ export class LeftSidebar {
   private customBadges: SavedBadgePreset[] = [];
   private badgeTheme: 'light' | 'dark' = 'light';
   private customBadgeLabel = '';
+  private collapsedInvoiceGroups = new Set<string>();
   private saveTemplateName = '';
   private saveProfileName = '';
   private saveTablePresetName = '';
   private fontManagerView: FontManagerView;
+  private invoiceManagerView: InvoiceManagerView;
+  private itemManagerView: ItemManagerView;
 
   constructor(
     parent: HTMLElement,
@@ -119,6 +131,8 @@ export class LeftSidebar {
     private onFitCanvas: () => void,
     private getInsertPoint: (wMm: number, hMm: number) => { x: number; y: number },
     private onOpenBackgroundSettings?: (onDone?: () => void) => void,
+    private onDrawerStateChange?: (open: boolean) => void,
+    private onOpenExportModal?: () => void,
   ) {
     this.root = el('div', 'eis-left-panel no-print');
     this.rail.setAttribute('aria-label', 'Studio tools');
@@ -146,19 +160,70 @@ export class LeftSidebar {
       },
     );
 
+    this.invoiceManagerView = new InvoiceManagerView(
+      this.store,
+      this.notify,
+      rec => {
+        if (rec.workspaceSnapshot) {
+          this.store.state = structuredClone(rec.workspaceSnapshot);
+          this.store.ensurePages();
+          this.store.calculation = this.store.workerClient.calculateSync(this.store.state.invoice);
+          this.store.replaceDocument(
+            this.store.state.document,
+            this.store.state.elements,
+            this.store.state.table,
+            this.store.state.brand,
+          );
+        } else {
+          this.store.mutate(w => { w.invoice = structuredClone(rec.invoiceSnapshot); }, { scope: 'data', recalc: true });
+        }
+        this.onFitCanvas();
+        this.notify(`Opened "${rec.invoiceNumber}" in editor`);
+      },
+      () => this.onOpenExportModal?.(),
+    );
+
+    this.itemManagerView = new ItemManagerView(
+      this.store,
+      this.notify,
+      snapshot => {
+        this.store.mutate(w => { w.invoice.items.push(snapshot); }, { scope: 'data', recalc: true });
+      },
+    );
+
     this.renderRail();
     this.renderDrawer();
     void this.refreshSavedTemplates();
   }
 
+  public drawerOpen = true;
+
+  isDrawerOpen(): boolean {
+    return this.drawerOpen;
+  }
+
+  setDrawerOpen(open: boolean): void {
+    this.drawerOpen = open;
+    this.root.classList.toggle('drawer-closed', !open);
+    this.drawer.hidden = !open;
+    this.onDrawerStateChange?.(open);
+  }
+
   openFontTesting(family: string): void {
     this.activeTab = 'fonts';
+    this.setDrawerOpen(true);
     this.renderRail();
     this.fontManagerView.openTestingWith(family);
   }
 
-  setTab(tab: SidebarTab): void {
+  setTab(tab: SidebarTab, toggleIfSame = false): void {
+    if (toggleIfSame && this.activeTab === tab && this.drawerOpen) {
+      this.setDrawerOpen(false);
+      this.renderRail();
+      return;
+    }
     this.activeTab = tab;
+    this.setDrawerOpen(true);
     this.renderRail();
     this.renderDrawer();
   }
@@ -174,8 +239,18 @@ export class LeftSidebar {
   refreshIfNeeded(scope: string): void {
     if (this.activeTab === 'sections' && scope === 'data') this.renderDrawer();
     if (this.activeTab === 'brand' && scope === 'document') this.renderDrawer();
-    if (this.activeTab === 'data' && this.dataSubTab === 'items' && scope === 'calc') {
-      this.refreshVirtualTotals();
+    if (this.activeTab === 'data' && this.dataSubTab === 'items') {
+      if (scope === 'calc') {
+        this.refreshVirtualTotals();
+      } else if (scope === 'data' || scope === 'document') {
+        const active = document.activeElement as HTMLElement | null;
+        const typingInsideDrawer = active && this.drawer.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT');
+        if (!typingInsideDrawer) {
+          this.renderData();
+        } else {
+          this.refreshVirtualTotals();
+        }
+      }
     }
   }
 
@@ -186,8 +261,10 @@ export class LeftSidebar {
       ['elements', 'Elements', Shapes],
       ['sections', 'Sections', ListChecks],
       ['data', 'Data', Database],
+      ['item-manager', 'Items', Package],
+      ['invoices', 'Invoices', FileText],
       ['fonts', 'Fonts', Type],
-      ['uploads', 'Uploads', Upload],
+      ['uploads', 'Upload', Upload],
       ['brand', 'Brand', Palette],
       ['saved', 'Saved', Bookmark],
     ];
@@ -196,7 +273,7 @@ export class LeftSidebar {
       b.type = 'button';
       b.title = label;
       b.append(lucideIcon(icon, 18), el('span', '', label));
-      b.addEventListener('click', () => this.setTab(id));
+      b.addEventListener('click', () => this.setTab(id, true));
       this.rail.append(b);
     });
   }
@@ -208,13 +285,21 @@ export class LeftSidebar {
     const prevBody = this.drawer.querySelector<HTMLElement>('.eis-drawer-body');
     const keepScroll =
       this.lastRenderedTab === this.activeTab &&
-      (this.activeTab !== 'data' || this.lastRenderedDataSubTab === this.dataSubTab) &&
-      prevBody
+        (this.activeTab !== 'data' || this.lastRenderedDataSubTab === this.dataSubTab) &&
+        prevBody
         ? prevBody.scrollTop
         : 0;
 
     this.drawer.replaceChildren();
     if (this.activeTab === 'templates') this.renderTemplates();
+    else if (this.activeTab === 'invoices') {
+      this.drawerHeader('Invoices', 'Search, filter, archive, reopen, and track exported invoices offline.');
+      this.invoiceManagerView.render(this.drawer);
+    }
+    else if (this.activeTab === 'item-manager') {
+      this.drawerHeader('Item Manager', 'Reusable products & services catalogue. Insert copies historical snapshots.');
+      this.itemManagerView.render(this.drawer);
+    }
     else if (this.activeTab === 'elements') this.renderElements();
     else if (this.activeTab === 'sections') this.renderSections();
     else if (this.activeTab === 'data') this.renderData();
@@ -239,13 +324,19 @@ export class LeftSidebar {
     const prevBody = this.drawer.querySelector<HTMLElement>('.eis-drawer-body');
     const keepScroll =
       this.lastRenderedTab === this.activeTab &&
-      (this.activeTab !== 'data' || this.lastRenderedDataSubTab === this.dataSubTab) &&
-      prevBody
+        (this.activeTab !== 'data' || this.lastRenderedDataSubTab === this.dataSubTab) &&
+        prevBody
         ? prevBody.scrollTop
         : 0;
     this.drawer.replaceChildren();
     const h = el('div', 'eis-drawer-head');
-    h.append(el('h3', '', title), el('p', 'eis-muted', subtitle));
+    const grab = el('div', 'eis-sheet-grab');
+    const titleRow = el('div', 'eis-spread');
+    titleRow.append(
+      el('h3', '', title),
+      btn('', () => this.setDrawerOpen(false), { icon: X, className: 'eis-icon-btn eis-drawer-close-btn', title: 'Collapse panel', size: 15 }),
+    );
+    h.append(grab, titleRow, el('p', 'eis-muted', subtitle));
     this.drawer.append(h);
     if (keepScroll > 0) {
       requestAnimationFrame(() => {
@@ -745,11 +836,31 @@ export class LeftSidebar {
   }
 
   private virtualTotalBox: HTMLElement | null = null;
+  private groupChipLabels = new Map<string, HTMLElement>();
+  private groupHeaderCounts = new Map<string, HTMLElement>();
+
   private refreshVirtualTotals(): void {
     if (!this.virtualTotalBox) return;
     const c = this.store.calculation;
     const cur = this.store.state.invoice.settings.currency;
-    this.virtualTotalBox.textContent = `${this.store.state.invoice.items.length} items  ·  Total ${formatMoney(c.grandTotal, cur, c.decimals)}  ·  ${c.computedBy === 'worker' ? 'Worker' : 'Exact'} (${c.durationMs.toFixed(1)} ms)`;
+    const items = this.store.state.invoice.items;
+    this.virtualTotalBox.textContent = `${items.length} items  ·  Total ${formatMoney(c.grandTotal, cur, c.decimals)}  ·  ${c.computedBy === 'worker' ? 'Worker' : 'Exact'} (${c.durationMs.toFixed(1)} ms)`;
+
+    // Update collapsible group counts in real time (e.g. Baby Items: 2/40 -> 3/40)
+    const counts = new Map<string, { total: number; active: number }>();
+    items.forEach(it => {
+      if (!it.groupName) return;
+      const entry = counts.get(it.groupName) ?? { total: 0, active: 0 };
+      entry.total++;
+      if (it.quantity > 0) entry.active++;
+      counts.set(it.groupName, entry);
+    });
+    counts.forEach((cnt, gName) => {
+      const chipLbl = this.groupChipLabels.get(gName);
+      if (chipLbl) chipLbl.textContent = `${gName}: ${cnt.active}/${cnt.total}`;
+      const hdrCnt = this.groupHeaderCounts.get(gName);
+      if (hdrCnt) hdrCnt.textContent = `${cnt.active}/${cnt.total}`;
+    });
   }
 
   private renderData(): void {
@@ -872,24 +983,86 @@ export class LeftSidebar {
       );
       body.append(cli);
     } else if (this.dataSubTab === 'items') {
-      const topBar = el('div', 'eis-inline-row');
+      const topBar = el('div', 'eis-grid-2');
       topBar.append(
         btn('Add Row', () => {
           this.store.mutate(w => { w.invoice.items.push(createEmptyLineItem()); }, { scope: 'data' });
           this.renderData();
-        }, { icon: Plus, className: 'eis-btn-primary' }),
-        btn('Catalog / CSV', () => openCatalogModal(this.store, this.notify), { icon: Database, className: 'eis-btn' }),
+        }, { icon: Plus, className: 'eis-btn eis-btn-sm' }),
+        btn('Catalog', () => this.setTab('item-manager', false), { icon: Package, className: 'eis-btn eis-btn-sm' }),
+        btn('CSV', () => openCatalogModal(this.store, this.notify), { icon: Database, className: 'eis-btn eis-btn-sm' }),
+        btn('Collection Group', () => openSavedPreferencesModal(this.store, this.notify, () => this.setTab('item-manager', false)), { icon: Bookmark, className: 'eis-btn eis-btn-sm' }),
       );
-      this.virtualTotalBox = el('div', 'eis-muted eis-num mt-1');
+      this.virtualTotalBox = el('div', 'eis-muted eis-num mt-2 mb-1');
+      this.virtualTotalBox.style.lineHeight = '1.45';
+      this.virtualTotalBox.style.paddingTop = '2px';
       this.refreshVirtualTotals();
       body.append(topBar, this.virtualTotalBox);
 
-      // Virtualized scrolling container so 500+ line items stay smooth!
+      // Show collapsible monochrome Collection Group chips (arrow inline on one row!)
+      this.groupChipLabels.clear();
+      this.groupHeaderCounts.clear();
+      const groupCounts = new Map<string, { total: number; active: number }>();
+      inv.items.forEach(it => {
+        if (!it.groupName) return;
+        const cur = groupCounts.get(it.groupName) ?? { total: 0, active: 0 };
+        cur.total++;
+        if (it.quantity > 0) cur.active++;
+        groupCounts.set(it.groupName, cur);
+      });
+      if (groupCounts.size > 0) {
+        const gBar = el('div', 'eis-chip-row');
+        gBar.style.margin = '2px 0 6px';
+        groupCounts.forEach((counts, gName) => {
+          const isCollapsed = this.collapsedInvoiceGroups.has(gName);
+          const chip = btn(`${gName}: ${counts.active}/${counts.total}`, () => {
+            if (this.collapsedInvoiceGroups.has(gName)) this.collapsedInvoiceGroups.delete(gName);
+            else this.collapsedInvoiceGroups.add(gName);
+            this.renderData();
+          }, {
+            icon: isCollapsed ? ChevronRight : ChevronDown,
+            className: 'eis-group-chip',
+            size: 12,
+          });
+          const lblSpan = chip.querySelector('span');
+          if (lblSpan) this.groupChipLabels.set(gName, lblSpan);
+          chip.title = isCollapsed
+            ? `Expand ${gName} (${counts.total} items)`
+            : `Collapse ${gName} (${counts.active} with qty > 0)`;
+          gBar.append(chip);
+        });
+        body.append(gBar);
+      }
+
+      // Build visible flat entries (group headers + uncollapsed item rows) for smooth virtualization
+      type VisibleEntry =
+        | { type: 'header'; groupName: string; total: number; active: number; collapsed: boolean }
+        | { type: 'item'; index: number; item: LineItem };
       const items = inv.items;
+      const entries: VisibleEntry[] = [];
+      let prevGrp = '';
+      for (let idx = 0; idx < items.length; idx++) {
+        const it = items[idx]!;
+        const g = it.groupName || '';
+        if (g && g !== prevGrp) {
+          const gc = groupCounts.get(g) ?? { total: 1, active: it.quantity > 0 ? 1 : 0 };
+          entries.push({
+            type: 'header',
+            groupName: g,
+            total: gc.total,
+            active: gc.active,
+            collapsed: this.collapsedInvoiceGroups.has(g),
+          });
+        }
+        prevGrp = g;
+        if (g && this.collapsedInvoiceGroups.has(g)) continue;
+        entries.push({ type: 'item', index: idx, item: it });
+      }
+
       const ROW_H = 104;
       const scroller = el('div', 'virtual-items-scroller');
       const spacer = el('div', 'virtual-items-spacer');
-      spacer.style.height = `${Math.max(100, items.length * ROW_H)}px`;
+      spacer.style.height = `${Math.max(100, entries.length * ROW_H)}px`;
       const layer = el('div', 'virtual-items-layer');
       spacer.append(layer);
       scroller.append(spacer);
@@ -899,17 +1072,38 @@ export class LeftSidebar {
         const scrollTop = scroller.scrollTop;
         const viewH = scroller.clientHeight || 420;
         const start = Math.max(0, Math.floor(scrollTop / ROW_H) - 2);
-        const end = Math.min(items.length, Math.ceil((scrollTop + viewH) / ROW_H) + 3);
+        const end = Math.min(entries.length, Math.ceil((scrollTop + viewH) / ROW_H) + 3);
         layer.style.transform = `translateY(${start * ROW_H}px)`;
         layer.replaceChildren();
 
-        for (let i = start; i < end; i++) {
-          const item = items[i]!;
+        for (let ei = start; ei < end; ei++) {
+          const entry = entries[ei]!;
+          if (entry.type === 'header') {
+            const hdr = el('button', 'eis-collapsible-group-head');
+            hdr.type = 'button';
+            const cntSpan = el('span', 'eis-muted eis-num', `${entry.active}/${entry.total}`);
+            this.groupHeaderCounts.set(entry.groupName, cntSpan);
+            hdr.append(
+              lucideIcon(entry.collapsed ? ChevronRight : ChevronDown, 13),
+              el('strong', 'eis-truncate', entry.groupName.toUpperCase()),
+              cntSpan,
+            );
+            hdr.addEventListener('click', () => {
+              if (this.collapsedInvoiceGroups.has(entry.groupName)) this.collapsedInvoiceGroups.delete(entry.groupName);
+              else this.collapsedInvoiceGroups.add(entry.groupName);
+              this.renderData();
+            });
+            layer.append(hdr);
+            continue;
+          }
+
+          const i = entry.index;
+          const item = entry.item;
           const card = el('div', 'item-v-card');
           const top = el('div', 'item-v-top');
           const descInp = textInput(item.description, v => {
             this.store.mutate(w => { w.invoice.items[i]!.description = v; }, { scope: 'data', coalesceKey: `it.${i}.d` });
-          }, `Item #${i + 1} description`);
+          }, item.groupName ? `[${item.groupName}] Item #${i + 1}` : `Item #${i + 1} description`);
           const dupBtn = btn('', () => {
             this.store.mutate(w => {
               const copy: LineItem = { ...structuredClone(w.invoice.items[i]!), id: createId('item') };
@@ -1166,11 +1360,12 @@ export class LeftSidebar {
     this.drawer.append(body);
   }
 
-  private triggerFileUpload(kind: 'logo' | 'image' | 'background', onUploaded: (asset: { id: string; name: string; width: number; height: number }) => void): void {
+  private triggerFileUpload(kind: 'logo' | 'image' | 'background', onUploaded: (asset: { id: string; name: string; width: number; height: number }) => void, useCamera = false): void {
     const inp = el('input');
     inp.type = 'file';
     inp.hidden = true;
-    inp.accept = '.png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml';
+    inp.accept = useCamera ? 'image/*' : '.png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml';
+    if (useCamera) inp.setAttribute('capture', 'environment');
     const cleanup = () => {
       try { inp.remove(); } catch { /* ignore */ }
     };
@@ -1255,6 +1450,10 @@ export class LeftSidebar {
         });
       }), { icon: Layers, className: 'eis-btn' }),
       btn('Signature Studio', () => openSignatureStudio(this.store, this.notify), { icon: PenTool, className: 'eis-btn' }),
+      btn('Take Photo', () => this.triggerFileUpload('image', asset => {
+        const r = asset.height / Math.max(1, asset.width);
+        this.addCanvasElement({ kind: 'image', name: asset.name, x: 25, y: 70, w: 46, h: Math.max(12, Math.min(70, 46 * r)), assetId: asset.id });
+      }, true), { icon: Camera, className: 'eis-btn eis-mobile-camera-btn' }),
     );
     body.append(row);
 

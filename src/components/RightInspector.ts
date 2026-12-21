@@ -41,17 +41,27 @@ export class RightInspector {
   public root: HTMLElement;
   private body = el('div', 'eis-insp-body');
   private summaryFooter = el('div', 'eis-insp-footer');
+  private mobileSheetBar = el('div', 'eis-insp-sheet-bar');
   private fontDrawerOpen = false;
   private fontSearch = '';
   private fontCategory: FontCategory | 'All' | 'Recent' = 'All';
   private selectedTableColId: string | null = null;
   private backgroundPanelOpen = false;
   private onBackgroundChange?: () => void;
+  public panelOpen = true;
+
+  public setPanelOpen(open: boolean): void {
+    this.panelOpen = open;
+    this.root.classList.toggle('panel-open', open);
+    this.root.classList.toggle('panel-closed', !open);
+    this.onPanelStateChange?.(open);
+  }
 
   public openBackgroundSettings(onDone?: () => void): void {
     this.backgroundPanelOpen = true;
     this.onBackgroundChange = onDone;
     this.store.setSelection([]);
+    this.setPanelOpen(true);
     this.render();
   }
 
@@ -68,10 +78,18 @@ export class RightInspector {
     private editor: EditorController,
     private notify: (msg: string) => void,
     private onOpenFontStudio: (family: string) => void,
+    private onPanelStateChange?: (open: boolean) => void,
   ) {
     this.root = el('aside', 'eis-right-panel no-print');
     this.root.setAttribute('aria-label', 'Properties panel');
-    this.root.append(this.body, this.summaryFooter);
+    const grab = el('div', 'eis-sheet-grab');
+    const barRow = el('div', 'eis-spread');
+    barRow.append(
+      el('strong', 'eis-insp-sheet-title', 'Properties'),
+      btn('', () => this.setPanelOpen(false), { icon: X, className: 'eis-icon-btn eis-insp-close-btn', title: 'Close properties panel', size: 15 }),
+    );
+    this.mobileSheetBar.append(grab, barRow);
+    this.root.append(this.mobileSheetBar, this.body, this.summaryFooter);
     parent.append(this.root);
     this.render();
   }
@@ -776,7 +794,37 @@ export class RightInspector {
         { value: '700', label: 'Bold (700)' },
         { value: '800', label: 'Extrabold (800)' },
       ], v => this.store.mutate(w => { w.table.style.headerFontWeight = Number(v); }, { scope: 'visual' }))),
+      fieldWrap('Header Radius (mm)', numInput(st.headerRadiusMm ?? 0, v => this.store.mutate(w => { w.table.style.headerRadiusMm = Math.max(0, Math.min(10, v)); }, { scope: 'visual', coalesceKey: 'tbl.hr' }), { min: 0, max: 10, step: 0.2 })),
+      fieldWrap('Table Radius (mm)', numInput(st.tableRadiusMm ?? 0, v => this.store.mutate(w => { w.table.style.tableRadiusMm = Math.max(0, Math.min(10, v)); }, { scope: 'visual', coalesceKey: 'tbl.tr' }), { min: 0, max: 10, step: 0.2 })),
     );
+
+    // Explicit Horizontal & Vertical Row/Column Lines controls
+    const lineSec = el('div', 'eis-section-block mt-2');
+    lineSec.append(el('div', 'eis-field-label', 'Row & Column Dividers'));
+
+    const showH = st.showHorizontalLines ?? (st.borderStyle === 'horizontal' || st.borderStyle === 'grid');
+    const hChk = el('input'); hChk.type = 'checkbox'; hChk.checked = showH;
+    hChk.addEventListener('change', () => this.store.mutate(w => { w.table.style.showHorizontalLines = hChk.checked; }, { scope: 'visual' }));
+    const hLbl = el('label', 'eis-check-row'); hLbl.append(hChk, el('span', '', 'Horizontal row lines (default)'));
+
+    const hGrid = el('div', 'eis-grid-2');
+    hGrid.append(
+      fieldWrap('Row Thickness (mm)', numInput(st.horizontalLineWidthMm ?? st.borderWidthMm, v => this.store.mutate(w => { w.table.style.horizontalLineWidthMm = Math.max(0.1, Math.min(2.5, v)); }, { scope: 'visual', coalesceKey: 'tbl.hw' }), { min: 0.1, max: 2.5, step: 0.05 })),
+      cp('Row Color', st.horizontalLineColor || st.borderColor, c => this.store.mutate(w => { w.table.style.horizontalLineColor = c; }, { scope: 'visual', coalesceKey: 'tbl.hc' })),
+    );
+
+    const showV = st.showVerticalLines ?? (st.borderStyle === 'grid');
+    const vChk = el('input'); vChk.type = 'checkbox'; vChk.checked = showV;
+    vChk.addEventListener('change', () => this.store.mutate(w => { w.table.style.showVerticalLines = vChk.checked; }, { scope: 'visual' }));
+    const vLbl = el('label', 'eis-check-row mt-1'); vLbl.append(vChk, el('span', '', 'Vertical column lines (optional)'));
+
+    const vGrid = el('div', 'eis-grid-2');
+    vGrid.append(
+      fieldWrap('Col Thickness (mm)', numInput(st.verticalLineWidthMm ?? st.borderWidthMm, v => this.store.mutate(w => { w.table.style.verticalLineWidthMm = Math.max(0.1, Math.min(2.5, v)); }, { scope: 'visual', coalesceKey: 'tbl.vw' }), { min: 0.1, max: 2.5, step: 0.05 })),
+      cp('Col Color', st.verticalLineColor || st.borderColor, c => this.store.mutate(w => { w.table.style.verticalLineColor = c; }, { scope: 'visual', coalesceKey: 'tbl.vc' })),
+    );
+    lineSec.append(hLbl, hGrid, vLbl, vGrid);
+
     const hdrUpperChk = el('input'); hdrUpperChk.type = 'checkbox'; hdrUpperChk.checked = st.headerUppercase;
     hdrUpperChk.addEventListener('change', () => this.store.mutate(w => { w.table.style.headerUppercase = hdrUpperChk.checked; }, { scope: 'visual' }));
     const hdrUpperLbl = el('label', 'eis-check-row'); hdrUpperLbl.append(hdrUpperChk, el('span', '', 'Uppercase header labels'));
@@ -789,7 +837,7 @@ export class RightInspector {
     repChk.addEventListener('change', () => this.store.mutate(w => { w.table.style.repeatHeader = repChk.checked; }, { scope: 'document' }));
     const repLbl = el('label', 'eis-check-row'); repLbl.append(repChk, el('span', '', 'Repeat header across pages'));
 
-    tSec.append(tg, hdrUpperLbl, altLbl, repLbl);
+    tSec.append(tg, lineSec, hdrUpperLbl, altLbl, repLbl);
     this.body.append(tSec);
 
     // 2. Column Sizing & Reorder

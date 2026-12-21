@@ -79,7 +79,7 @@ export function paginateDocument(
   const tableEl = elements.find(e => e.kind === 'table' && e.visible);
   const items = invoice.items;
 
-  if (!tableEl || items.length === 0) {
+  if (!tableEl) {
     return [{ pageIndex: 0, totalPages: 1, tableSlice: null, lastPageOffsetY: 0, isSummaryOnlyPage: false }];
   }
 
@@ -95,7 +95,30 @@ export function paginateDocument(
   const maxHdrPt = visibleCols.reduce((m, c) => Math.max(m, c.headerFontSizePt ?? table.style.headerFontSizePt), table.style.headerFontSizePt);
   const headerH = Math.max(6.2, maxHdrPt * 0.352778 * 1.4 + padY * 1.6 + hdrPadY * 2, table.style.rowHeightMm * 0.92 + hdrPadY * 2);
 
-  const rowHeights: number[] = items.map(item => {
+  // Keep table header visible even when there are 0 line items
+  if (items.length === 0) {
+    return [{
+      pageIndex: 0,
+      totalPages: 1,
+      tableSlice: {
+        startRow: 0,
+        endRow: 0,
+        tableX: tableEl.x,
+        tableY: tableEl.y,
+        tableW: tableEl.w,
+        maxH: tableEl.h,
+        usedH: headerH,
+        rowHeights: [],
+        showHeader: true,
+        headerH,
+      },
+      lastPageOffsetY: 0,
+      isSummaryOnlyPage: false,
+    }];
+  }
+
+  const groupBannerH = 5.6;
+  const rowHeights: number[] = items.map((item, idx) => {
     let maxTextH = 0;
     visibleCols.forEach((col, ci) => {
       const colFontPt = col.fontSizePt ?? table.style.fontSizePt;
@@ -115,7 +138,10 @@ export function paginateDocument(
       if (h > maxTextH) maxTextH = h;
     });
     const textH = maxTextH + padY * 2;
-    return Math.max(table.style.rowHeightMm, textH);
+    const prevGroup = idx > 0 ? (items[idx - 1]?.groupName || '') : '';
+    const curGroup = item.groupName || '';
+    const needsGroupBanner = Boolean(curGroup && curGroup !== prevGroup);
+    return Math.max(table.style.rowHeightMm, textH) + (needsGroupBanner ? groupBannerH : 0);
   });
 
   // Compute lowest Y among 'last' page content elements so we know if they fit on the final table page

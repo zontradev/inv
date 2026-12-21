@@ -98,6 +98,16 @@ export interface TableStyleConfig {
   borderColor: string;
   borderStyle: 'horizontal' | 'grid' | 'outer' | 'none';
   borderWidthMm: number;
+  /** Optional explicit horizontal row line controls (default true when borderStyle is horizontal/grid). */
+  showHorizontalLines?: boolean;
+  horizontalLineColor?: string;
+  horizontalLineWidthMm?: number;
+  /** Optional explicit vertical column divider controls (default true when borderStyle is grid). */
+  showVerticalLines?: boolean;
+  verticalLineColor?: string;
+  verticalLineWidthMm?: number;
+  /** Outer table corner radius (mm). */
+  tableRadiusMm?: number;
   rowHeightMm: number;
   cellPaddingMm: number;
   /** Horizontal cell padding (mm). Falls back to cellPaddingMm when unset. */
@@ -137,6 +147,8 @@ export interface LineItem {
   discountType: 'amount' | 'percent';
   tax: number | null;
   customValues: Record<string, string>;
+  /** Optional collection/group heading shown above consecutive items with the same groupName. */
+  groupName?: string;
 }
 
 export interface AdditionalFee {
