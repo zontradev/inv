@@ -2,7 +2,7 @@
 // NOTE: This caches only the application shell (HTML/JS/CSS/logo).
 // User documents, templates, fonts, and uploaded assets are persisted in IndexedDB.
 
-const CACHE_NAME = 'eis-app-shell-v1';
+const CACHE_NAME = 'eis-app-shell-v2';
 const APP_SHELL = [
   './',
   './index.html',
