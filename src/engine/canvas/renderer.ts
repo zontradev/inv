@@ -215,11 +215,11 @@ function applyBoxStyle(ctx: CanvasRenderingContext2D, style: ElementStyle, x: nu
       const grad = g.type === 'radial'
         ? ctx.createRadialGradient(x + w / 2, y + h / 2, 0, x + w / 2, y + h / 2, Math.max(w, h) * 0.65)
         : ctx.createLinearGradient(
-            x + w / 2 - Math.cos(rad) * w * 0.5,
-            y + h / 2 - Math.sin(rad) * h * 0.5,
-            x + w / 2 + Math.cos(rad) * w * 0.5,
-            y + h / 2 + Math.sin(rad) * h * 0.5,
-          );
+          x + w / 2 - Math.cos(rad) * w * 0.5,
+          y + h / 2 - Math.sin(rad) * h * 0.5,
+          x + w / 2 + Math.cos(rad) * w * 0.5,
+          y + h / 2 + Math.sin(rad) * h * 0.5,
+        );
       g.stops.forEach(st => grad.addColorStop(Math.max(0, Math.min(1, st.offset)), st.color));
       ctx.fillStyle = grad;
     } else {
@@ -337,7 +337,7 @@ function drawImageOverlay(
   s: number,
 ): void {
   const tintOp = Math.max(0, Math.min(1, el.imageTintOpacity ?? 0));
-  if (el.imageTint && el.imageTint !== 'transparent' && tintOp > 0.001) {
+  if (el.kind !== 'logo' && el.imageTint && el.imageTint !== 'transparent' && tintOp > 0.001) {
     ctx.save();
     roundedRectPath(ctx, bx, by, bw, bh, el.style.radiusMm * s);
     ctx.clip();
@@ -375,6 +375,30 @@ function getColumnCellText(
   calcLine: CalculationResult['lines'][number],
   invoice: InvoiceData,
 ): string {
+  // Order Sheet rendering: show any real value the user typed immediately; keep empty fields genuinely blank!
+  if (invoice.documentMode === 'order_sheet') {
+    const c = invoice.settings.currency;
+    const d = invoice.settings.decimals;
+    switch (col.key) {
+      case 'index': return item.description || item.sku || item.quantity > 0 ? String(rowIndex + 1) : '';
+      case 'sku': return item.sku || col.defaultValue || '';
+      case 'barcode': return item.barcode || col.defaultValue || '';
+      case 'description': return item.description || col.defaultValue || '';
+      case 'unit': return item.unit || col.defaultValue || '';
+      case 'quantity': return (!item.quantityBlank && item.quantity !== 0) ? formatNumber(item.quantity, 3) : (col.defaultValue ?? '');
+      case 'price': return (!item.priceBlank && item.price !== 0) ? formatMoney(item.price, c, d) : (col.defaultValue ?? '');
+      case 'discount':
+        if (!item.discount) return col.defaultValue ?? '';
+        return item.discountType === 'percent' ? `${formatNumber(item.discount, 2)}%` : formatMoney(item.discount, c, d);
+      case 'tax': return item.tax ? `${formatNumber(item.tax, 2)}%` : (col.defaultValue ?? '');
+      case 'total':
+        return (item.quantity > 0 && item.price > 0) ? formatMoney(calcLine.total, c, d) : (col.defaultValue ?? '');
+      case 'remarks': return item.remarks ?? col.defaultValue ?? '';
+      case 'delivery_status': return item.deliveryStatus ?? col.defaultValue ?? '';
+      case 'custom': return item.customValues[col.id] ?? col.defaultValue ?? '';
+    }
+  }
+
   const c = invoice.settings.currency;
   const d = invoice.settings.decimals;
   switch (col.key) {
@@ -383,14 +407,16 @@ function getColumnCellText(
     case 'barcode': return item.barcode || '';
     case 'description': return item.description || 'Item';
     case 'unit': return item.unit || '';
-    case 'quantity': return formatNumber(item.quantity, 3);
-    case 'price': return formatMoney(item.price, c, d);
+    case 'quantity': return item.quantityBlank ? '' : formatNumber(item.quantity, 3);
+    case 'price': return item.priceBlank ? '' : formatMoney(item.price, c, d);
     case 'discount':
       if (!item.discount) return '—';
       return item.discountType === 'percent' ? `${formatNumber(item.discount, 2)}%` : formatMoney(item.discount, c, d);
     case 'tax': return `${formatNumber(calcLine.taxRate, 2)}%`;
     case 'total': return formatMoney(calcLine.total, c, d);
-    case 'custom': return item.customValues[col.id] ?? '';
+    case 'remarks': return item.remarks ?? col.defaultValue ?? '';
+    case 'delivery_status': return item.deliveryStatus ?? col.defaultValue ?? '';
+    case 'custom': return item.customValues[col.id] ?? col.defaultValue ?? '';
   }
 }
 
@@ -1019,8 +1045,12 @@ export function renderPageToCanvas(
   for (const el of sorted) {
     if (!el.visible) continue;
     // Page-mode filtering
-    if (el.pageMode === 'first' && pagePlan.pageIndex !== 0) continue;
-    if (el.pageMode === 'last' && pagePlan.pageIndex !== pagePlan.totalPages - 1) continue;
+    if (el.targetPage !== undefined) {
+      if (el.targetPage !== pagePlan.pageIndex) continue;
+    } else {
+      if (el.pageMode === 'first' && pagePlan.pageIndex !== 0) continue;
+      if (el.pageMode === 'last' && pagePlan.pageIndex !== pagePlan.totalPages - 1) continue;
+    }
     if (el.kind === 'table' && !pagePlan.tableSlice) continue;
     if (pagePlan.isSummaryOnlyPage && el.kind === 'section' && el.sectionId !== 'footer-info' && el.pageMode !== 'last' && el.pageMode !== 'all') continue;
 
@@ -1159,67 +1189,175 @@ export function renderPageToCanvas(
         const brandTitle = (invoice.business.logoTitle ?? '').trim();
         const brandSub = (invoice.business.logoSubtitle ?? '').trim();
         const hasBrandText = Boolean(brandTitle || brandSub);
+        const pos = el.logoTextPosition ?? 'right';
+        const shape = el.logoShape ?? 'rounded';
+        const zoom = Math.max(0.5, Math.min(2.5, el.logoZoom ?? 1));
 
-        const markSz = Math.min(bh, 11.5 * s);
-        const rx = bx;
-        const ry = by + (bh - markSz) / 2;
+        const traceLogoShape = (lx: number, ly: number, lw: number, lh: number) => {
+          const cx = lx + lw / 2;
+          const cy = ly + lh / 2;
+          const r = Math.min(lw, lh) / 2;
+          if (shape === 'circle') {
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.closePath();
+          } else if (shape === 'star') {
+            ctx.beginPath();
+            const spikes = 5;
+            const inner = r * 0.48;
+            for (let i = 0; i < spikes * 2; i++) {
+              const rad = i % 2 === 0 ? r : inner;
+              const ang = (i * Math.PI) / spikes - Math.PI / 2;
+              const px = cx + Math.cos(ang) * rad;
+              const py = cy + Math.sin(ang) * rad;
+              if (i === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+          } else if (shape === 'hexagon') {
+            ctx.beginPath();
+            for (let i = 0; i < 6; i++) {
+              const ang = (i * Math.PI) / 3 - Math.PI / 6;
+              const px = cx + Math.cos(ang) * r;
+              const py = cy + Math.sin(ang) * r;
+              if (i === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+          } else if (shape === 'rect') {
+            ctx.beginPath();
+            ctx.rect(lx, ly, lw, lh);
+            ctx.closePath();
+          } else {
+            roundedRectPath(ctx, lx, ly, lw, lh, Math.max(0, el.style.radiusMm * s));
+          }
+        };
 
-        if (img && !hasBrandText) {
+        const baseMarkSz = el.logoSizeMm ? el.logoSizeMm * s : (pos === 'top' || pos === 'bottom' ? Math.min(bw, bh * 0.52, 16 * s) : Math.min(bh, 12.5 * s));
+        const markSz = Math.max(4 * s, Math.min(Math.min(bw, bh), baseMarkSz));
+        let rx = bx;
+        let ry = by + (bh - markSz) / 2;
+        if (!hasBrandText) {
+          rx = bx + (bw - markSz) / 2;
+        } else if (pos === 'left') {
+          rx = bx + bw - markSz;
+        } else if (pos === 'top') {
+          rx = bx + (bw - markSz) / 2;
+          ry = by + bh - markSz;
+        } else if (pos === 'bottom') {
+          rx = bx + (bw - markSz) / 2;
+          ry = by;
+        }
+
+        const drawMark = (mx: number, my: number, mw: number, mh: number) => {
           ctx.save();
-          roundedRectPath(ctx, bx, by, bw, bh, el.style.radiusMm * s);
+          traceLogoShape(mx, my, mw, mh);
           ctx.clip();
-          drawImageFitted(ctx, img, img.naturalWidth, img.naturalHeight, bx, by, bw, bh, el.imageFit ?? 'contain', el.imageCrop);
-          ctx.restore();
-        } else {
-          // Draw uploaded custom logo or default EliteStartLogo.svg mark
+          const zw = mw * zoom;
+          const zh = mh * zoom;
+          const zx = mx + (mw - zw) / 2;
+          const zy = my + (mh - zh) / 2;
           if (img) {
-            ctx.save();
-            roundedRectPath(ctx, rx, ry, markSz, markSz, el.style.radiusMm * s);
-            ctx.clip();
-            drawImageFitted(ctx, img, img.naturalWidth, img.naturalHeight, rx, ry, markSz, markSz, el.imageFit ?? 'contain', el.imageCrop);
-            ctx.restore();
+            drawImageFitted(ctx, img, img.naturalWidth, img.naturalHeight, zx, zy, zw, zh, el.imageFit ?? 'contain', el.imageCrop);
           } else {
             const brandImg = getDefaultBrandLogo();
             if (brandImg) {
-              drawImageFitted(ctx, brandImg, brandImg.naturalWidth, brandImg.naturalHeight, rx, ry, markSz, markSz, 'contain');
+              drawImageFitted(ctx, brandImg, brandImg.naturalWidth, brandImg.naturalHeight, zx, zy, zw, zh, 'contain');
             } else {
-              roundedRectPath(ctx, rx, ry, markSz, markSz, 1.8 * s);
               ctx.fillStyle = el.style.text.color === '#ffffff' ? 'rgba(255,255,255,0.18)' : brand.primary;
-              ctx.fill();
+              ctx.fillRect(mx, my, mw, mh);
               ctx.fillStyle = '#ffffff';
-              ctx.font = makeFont(brand.headingFont, markSz * 0.46, 800);
+              ctx.font = makeFont(brand.headingFont, Math.min(mw, mh) * 0.44, 800);
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
               const initials = (brandTitle || invoice.business.name || 'ES').trim().split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('') || 'ES';
-              ctx.fillText(initials, rx + markSz / 2, ry + markSz / 2);
+              ctx.fillText(initials, mx + mw / 2, my + mh / 2);
             }
           }
+          if (el.imageTint && (el.imageTintOpacity ?? 0) > 0) {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, Math.min(1, el.imageTintOpacity ?? 0.3));
+            ctx.globalCompositeOperation = 'source-atop';
+            ctx.fillStyle = el.imageTint;
+            ctx.fillRect(mx, my, mw, mh);
+            ctx.restore();
+          }
+          ctx.restore();
+        };
 
-          // Render separate Logo Branding Title & Subtitle beside the mark (independent from Business Name)
-          const availTextW = bw - markSz - 3.2 * s;
-          if (hasBrandText && availTextW > 14 * s) {
-            const tx = rx + markSz + 2.8 * s;
-            const cy = ry + markSz / 2;
-            const titleColor = el.style.text.color === '#ffffff' ? '#ffffff' : brand.primary;
-            const subColor = el.style.text.color === '#ffffff' ? 'rgba(255,255,255,0.78)' : brand.muted;
+        if (img && !hasBrandText) {
+          drawMark(bx, by, bw, bh);
+        } else {
+          drawMark(rx, ry, markSz, markSz);
 
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            if (brandTitle && brandSub) {
-              ctx.fillStyle = titleColor;
-              ctx.font = makeFont(brand.headingFont, Math.max(6.5, el.style.text.fontSizePt + 1.8) * PT_TO_MM * s, 750);
-              ctx.fillText(truncateTextWithEllipsis(ctx, brandTitle, availTextW), tx, cy - 1.65 * s);
-              ctx.fillStyle = subColor;
-              ctx.font = makeFont(brand.bodyFont, Math.max(5.2, el.style.text.fontSizePt - 1.4) * PT_TO_MM * s, 500);
-              ctx.fillText(truncateTextWithEllipsis(ctx, brandSub, availTextW), tx, cy + 2.1 * s);
-            } else if (brandTitle) {
-              ctx.fillStyle = titleColor;
-              ctx.font = makeFont(brand.headingFont, Math.max(6.5, el.style.text.fontSizePt + 2.0) * PT_TO_MM * s, 750);
-              ctx.fillText(truncateTextWithEllipsis(ctx, brandTitle, availTextW), tx, cy);
-            } else if (brandSub) {
-              ctx.fillStyle = subColor;
-              ctx.font = makeFont(brand.bodyFont, Math.max(5.5, el.style.text.fontSizePt - 0.8) * PT_TO_MM * s, 500);
-              ctx.fillText(truncateTextWithEllipsis(ctx, brandSub, availTextW), tx, cy);
+          // Render Logo Branding Title & Subtitle positioned relative to mark
+          const titleFont = el.style.text.fontFamily || brand.headingFont;
+          const subFont = el.style.text.fontFamily || brand.bodyFont;
+          const titleWeight = el.style.text.fontWeight >= 600 ? el.style.text.fontWeight : 750;
+          const titleItalic = el.style.text.italic;
+          const titleColor = el.style.text.color === '#ffffff' ? '#ffffff' : (el.style.text.color || brand.primary);
+          const subColor = el.style.text.color === '#ffffff' ? 'rgba(255,255,255,0.78)' : brand.muted;
+          const gap = (el.logoTextGapMm !== undefined ? el.logoTextGapMm : (brandSub ? 2.4 : 1.2)) * s;
+
+          if (hasBrandText) {
+            let tx = bx;
+            let ty = by + bh / 2;
+            let availW = bw;
+            if (pos === 'right') {
+              tx = rx + markSz + gap;
+              ty = ry + markSz / 2;
+              availW = bw - markSz - gap - 0.5 * s;
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'middle';
+            } else if (pos === 'left') {
+              tx = rx - gap;
+              ty = ry + markSz / 2;
+              availW = rx - bx - gap;
+              ctx.textAlign = 'right';
+              ctx.textBaseline = 'middle';
+            } else if (pos === 'top') {
+              tx = bx + bw / 2;
+              ty = ry - gap;
+              availW = bw;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'bottom';
+            } else {
+              tx = bx + bw / 2;
+              ty = ry + markSz + gap;
+              availW = bw;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'top';
+            }
+
+            if (availW > 10 * s) {
+              if (brandTitle && brandSub) {
+                ctx.fillStyle = titleColor;
+                ctx.font = makeFont(titleFont, Math.max(6.5, el.style.text.fontSizePt + 1.8) * PT_TO_MM * s, titleWeight, titleItalic);
+                if (pos === 'top') {
+                  ctx.fillText(truncateTextWithEllipsis(ctx, brandTitle, availW), tx, ty - 3.6 * s);
+                  ctx.fillStyle = subColor;
+                  ctx.font = makeFont(subFont, Math.max(5.2, el.style.text.fontSizePt - 1.4) * PT_TO_MM * s, 500, titleItalic);
+                  ctx.fillText(truncateTextWithEllipsis(ctx, brandSub, availW), tx, ty);
+                } else if (pos === 'bottom') {
+                  ctx.fillText(truncateTextWithEllipsis(ctx, brandTitle, availW), tx, ty);
+                  ctx.fillStyle = subColor;
+                  ctx.font = makeFont(subFont, Math.max(5.2, el.style.text.fontSizePt - 1.4) * PT_TO_MM * s, 500, titleItalic);
+                  ctx.fillText(truncateTextWithEllipsis(ctx, brandSub, availW), tx, ty + 3.8 * s);
+                } else {
+                  ctx.fillText(truncateTextWithEllipsis(ctx, brandTitle, availW), tx, ty - 1.65 * s);
+                  ctx.fillStyle = subColor;
+                  ctx.font = makeFont(subFont, Math.max(5.2, el.style.text.fontSizePt - 1.4) * PT_TO_MM * s, 500, titleItalic);
+                  ctx.fillText(truncateTextWithEllipsis(ctx, brandSub, availW), tx, ty + 2.1 * s);
+                }
+              } else if (brandTitle) {
+                ctx.fillStyle = titleColor;
+                ctx.font = makeFont(titleFont, Math.max(6.5, el.style.text.fontSizePt + 2.0) * PT_TO_MM * s, titleWeight, titleItalic);
+                ctx.fillText(truncateTextWithEllipsis(ctx, brandTitle, availW), tx, ty);
+              } else if (brandSub) {
+                ctx.fillStyle = subColor;
+                ctx.font = makeFont(subFont, Math.max(5.5, el.style.text.fontSizePt - 0.8) * PT_TO_MM * s, 500, titleItalic);
+                ctx.fillText(truncateTextWithEllipsis(ctx, brandSub, availW), tx, ty);
+              }
             }
           }
         }

@@ -56,6 +56,17 @@ export interface ClientInfo {
   phone: string;
 }
 
+export type DocumentMode = 'invoice' | 'order_sheet';
+export type BlankFieldStrategy = 'blank' | 'prefilled' | 'mixed';
+
+export interface OrderSheetSettings {
+  calculationEnabled: boolean;
+  autoFillCatalogueData: boolean;
+  defaultQuantity: number | null;
+  defaultPrice: number | null;
+  blankFieldStrategy: BlankFieldStrategy;
+}
+
 export type TableColumnKey =
   | 'index'
   | 'sku'
@@ -67,6 +78,8 @@ export type TableColumnKey =
   | 'discount'
   | 'tax'
   | 'total'
+  | 'remarks'
+  | 'delivery_status'
   | 'custom';
 
 export interface TableColumnDef {
@@ -77,6 +90,9 @@ export interface TableColumnDef {
   align: 'left' | 'center' | 'right';
   visible: boolean;
   wrap: boolean;
+  population?: 'prefilled' | 'blank';
+  defaultValue?: string;
+  editable?: boolean;
   /** Optional per-column typography overrides (e.g., Product Name 12pt, others 8pt). */
   fontSizePt?: number;
   fontWeight?: number;
@@ -149,6 +165,10 @@ export interface LineItem {
   customValues: Record<string, string>;
   /** Optional collection/group heading shown above consecutive items with the same groupName. */
   groupName?: string;
+  quantityBlank?: boolean;
+  priceBlank?: boolean;
+  remarks?: string;
+  deliveryStatus?: string;
 }
 
 export interface AdditionalFee {
@@ -244,6 +264,8 @@ export interface SectionMeta {
 
 export interface InvoiceData {
   version: 2;
+  documentMode?: DocumentMode;
+  orderSheetSettings?: OrderSheetSettings;
   documentType?: import('../engine/document/documentTypes.ts').DocumentTypeId;
   title: string;
   number: string;

@@ -80,6 +80,8 @@ export interface CanvasElement {
   locked: boolean;
   groupId: string | null;
   pageMode: PageMode;
+  /** Optional explicit 0-indexed page owner when pinned/transferred to a specific page. */
+  targetPage?: number;
   style: ElementStyle;
   // Kind-specific payloads
   sectionId?: SectionId;
@@ -99,6 +101,12 @@ export interface CanvasElement {
   overlayTextPosition?: 'top' | 'center' | 'bottom';
   overlayTextColor?: string;
   overlayTextSizePt?: number;
+  /** Logo mark & text layout options. */
+  logoTextPosition?: 'right' | 'left' | 'top' | 'bottom';
+  logoShape?: 'rect' | 'rounded' | 'circle' | 'star' | 'hexagon';
+  logoZoom?: number;
+  logoSizeMm?: number;
+  logoTextGapMm?: number;
   overlayTextWeight?: number;
   signatureId?: string | null;
   sides?: number;
@@ -131,12 +139,30 @@ export interface AlignmentGuide {
   endMm: number;
 }
 
+export type LayoutIssueSeverity =
+  | 'critical'
+  | 'error'
+  | 'warning'
+  | 'caution'
+  | 'info'
+  | 'notice'
+  | 'abnormal'
+  | 'ok';
+
 export interface LayoutIssue {
-  severity: 'error' | 'warning' | 'info';
+  severity: LayoutIssueSeverity;
   elementId?: string;
   message: string;
   suggestion: string;
-  fixAction?: 'auto-fit' | 'bump-dpi' | 'add-invoice-no' | 'enable-columns' | 'show-bank';
+  fixAction?:
+    | 'auto-fit'
+    | 'bump-dpi'
+    | 'cap-dpi'
+    | 'add-invoice-no'
+    | 'enable-columns'
+    | 'show-bank'
+    | 'fix-negative-items'
+    | 'focus-element';
 }
 
 export interface CanvasRect {

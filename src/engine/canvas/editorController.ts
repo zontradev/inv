@@ -27,6 +27,86 @@ export interface CanvasCallbacks {
 export class EditorController {
   public viewport: ViewportState = { zoom: 0.78, fitMode: true, panX: 0, panY: 0, activePage: 0 };
   public pages: PagePlan[] = [];
+  public pageViewMode: 'single' | 'infinity' = 'single';
+  public infinityDir: 'row' | 'row-reverse' | 'column' | 'column-reverse' = 'row';
+  public readonly pageGapMm = 16;
+
+  setPageViewMode(mode: 'single' | 'infinity'): void {
+    if (this.pageViewMode === mode) return;
+    this.pageViewMode = mode;
+    this.fitToViewport();
+    this.requestRender();
+  }
+
+  setInfinityDir(dir: 'row' | 'row-reverse' | 'column' | 'column-reverse'): void {
+    this.infinityDir = dir;
+    if (this.pageViewMode === 'infinity') {
+      this.fitToViewport();
+      this.requestRender();
+    }
+  }
+
+  getStageDimensionsMm(): { w: number; h: number } {
+    const doc = this.store.state.document;
+    const count = Math.max(1, this.pages.length);
+    if (this.pageViewMode !== 'infinity' || count === 1) {
+      return { w: doc.widthMm, h: doc.heightMm };
+    }
+    const isHoriz = this.infinityDir === 'row' || this.infinityDir === 'row-reverse';
+    if (isHoriz) {
+      return {
+        w: count * doc.widthMm + (count - 1) * this.pageGapMm,
+        h: doc.heightMm,
+      };
+    }
+    return {
+      w: doc.widthMm,
+      h: count * doc.heightMm + (count - 1) * this.pageGapMm,
+    };
+  }
+
+  getPageOffsetMm(pageIndex: number): { x: number; y: number } {
+    const doc = this.store.state.document;
+    const count = Math.max(1, this.pages.length);
+    if (this.pageViewMode !== 'infinity' || count === 1) return { x: 0, y: 0 };
+    const idx = Math.max(0, Math.min(count - 1, pageIndex));
+    if (this.infinityDir === 'row') {
+      return { x: idx * (doc.widthMm + this.pageGapMm), y: 0 };
+    }
+    if (this.infinityDir === 'row-reverse') {
+      return { x: (count - 1 - idx) * (doc.widthMm + this.pageGapMm), y: 0 };
+    }
+    if (this.infinityDir === 'column') {
+      return { x: 0, y: idx * (doc.heightMm + this.pageGapMm) };
+    }
+    return { x: 0, y: (count - 1 - idx) * (doc.heightMm + this.pageGapMm) };
+  }
+
+  pageAtCanvasMm(canvasX: number, canvasY: number): { pageIndex: number; localX: number; localY: number } {
+    const doc = this.store.state.document;
+    if (this.pageViewMode !== 'infinity' || this.pages.length <= 1) {
+      return { pageIndex: this.viewport.activePage, localX: canvasX, localY: canvasY };
+    }
+    for (let i = 0; i < this.pages.length; i++) {
+      const off = this.getPageOffsetMm(i);
+      if (canvasX >= off.x && canvasX <= off.x + doc.widthMm && canvasY >= off.y && canvasY <= off.y + doc.heightMm) {
+        return { pageIndex: i, localX: canvasX - off.x, localY: canvasY - off.y };
+      }
+    }
+    // Nearest page fallback
+    let best = this.viewport.activePage;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.pages.length; i++) {
+      const off = this.getPageOffsetMm(i);
+      const d = Math.hypot(canvasX - (off.x + doc.widthMm / 2), canvasY - (off.y + doc.heightMm / 2));
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    const off = this.getPageOffsetMm(best);
+    return { pageIndex: best, localX: canvasX - off.x, localY: canvasY - off.y };
+  }
 
   private container: HTMLElement;
   private scrollWrap: HTMLElement;
@@ -171,8 +251,9 @@ export class EditorController {
     const padY = isCompact ? 68 : 104;
     const availW = Math.max(140, cw - padX);
     const availH = Math.max(160, ch - padY);
-    const pageCssW = doc.widthMm * MM_TO_CSS_PX;
-    const pageCssH = doc.heightMm * MM_TO_CSS_PX;
+    const dims = this.getStageDimensionsMm();
+    const pageCssW = dims.w * MM_TO_CSS_PX;
+    const pageCssH = dims.h * MM_TO_CSS_PX;
     const fitZoom = Math.max(0.15, Math.min(1.6, availW / pageCssW, availH / pageCssH));
     this.viewport.fitMode = true;
     this.viewport.zoom = fitZoom;
@@ -203,11 +284,11 @@ export class EditorController {
   }
 
   private applyStageTransform(): void {
-    const doc = this.store.state.document;
+    const dims = this.getStageDimensionsMm();
     const vw = this.scrollWrap.clientWidth || 800;
     const vh = this.scrollWrap.clientHeight || 600;
-    const cssW = Math.max(80, Math.round(doc.widthMm * this.pxPerMmCss));
-    const cssH = Math.max(80, Math.round(doc.heightMm * this.pxPerMmCss));
+    const cssW = Math.max(80, Math.round(dims.w * this.pxPerMmCss));
+    const cssH = Math.max(80, Math.round(dims.h * this.pxPerMmCss));
     // Snap to exact integer device pixels so text never lands on a 0.5px boundary (prevents zoom blur)
     const dpr = window.devicePixelRatio || 1;
     const rawX = (vw - cssW) / 2 + this.viewport.panX;
@@ -222,9 +303,9 @@ export class EditorController {
   private clampPan(px: number, py: number): { x: number; y: number } {
     const vw = Math.max(120, this.scrollWrap.clientWidth);
     const vh = Math.max(120, this.scrollWrap.clientHeight);
-    const doc = this.store.state.document;
-    const sw = doc.widthMm * this.pxPerMmCss;
-    const sh = doc.heightMm * this.pxPerMmCss;
+    const dims = this.getStageDimensionsMm();
+    const sw = dims.w * this.pxPerMmCss;
+    const sh = dims.h * this.pxPerMmCss;
     // Keep at least 64px of the page inside the viewport on every edge
     const maxX = Math.max(vw * 0.45, (vw + sw) / 2 - 64);
     const maxY = Math.max(vh * 0.45, (vh + sh) / 2 - 64);
@@ -317,24 +398,28 @@ export class EditorController {
   }
 
   private getRenderScale(): number {
-    const doc = this.store.state.document;
-    const cssW = Math.max(80, Math.round(doc.widthMm * this.pxPerMmCss));
-    const cssH = Math.max(80, Math.round(doc.heightMm * this.pxPerMmCss));
+    const dims = this.getStageDimensionsMm();
+    const cssW = Math.max(80, Math.round(dims.w * this.pxPerMmCss));
+    const cssH = Math.max(80, Math.round(dims.h * this.pxPerMmCss));
     const dpr = Math.min(2.5, window.devicePixelRatio || 1);
-    // Use 2x supersampling when viewport canvas fits safely within GPU limits for razor-sharp small text
+    // Keep backing canvas safely inside browser GPU limits in infinity mode
+    const maxW = 4800;
+    const maxH = 4800;
+    const safeCap = Math.min(1, maxW / Math.max(1, cssW), maxH / Math.max(1, cssH));
     if (dpr < 2 && cssW * 2 <= 3200 && cssH * 2 <= 4200) {
-      return 2;
+      return Math.min(2, safeCap * 2);
     }
-    return dpr;
+    return Math.max(0.5, Math.min(dpr, safeCap));
   }
 
   private syncCanvasGeometry(): boolean {
     const doc = this.store.state.document;
+    const dims = this.getStageDimensionsMm();
     const showRulers = doc.grid.showRulers;
     this.container.classList.toggle('no-rulers', !showRulers);
 
-    const cssW = Math.max(80, Math.round(doc.widthMm * this.pxPerMmCss));
-    const cssH = Math.max(80, Math.round(doc.heightMm * this.pxPerMmCss));
+    const cssW = Math.max(80, Math.round(dims.w * this.pxPerMmCss));
+    const cssH = Math.max(80, Math.round(dims.h * this.pxPerMmCss));
     const renderScale = this.getRenderScale();
 
     this.stage.style.width = `${cssW}px`;
@@ -368,11 +453,9 @@ export class EditorController {
 
   private renderFrame(): void {
     const s = this.store.state;
-    const plan = this.pages[this.viewport.activePage] ?? this.pages[0]!;
+    const dims = this.getStageDimensionsMm();
     this.syncCanvasGeometry();
-    const cssW = Math.max(80, Math.round(s.document.widthMm * this.pxPerMmCss));
-    const pxPerMm = this.canvas.width / s.document.widthMm;
-    void cssW;
+    const pxPerMm = this.canvas.width / Math.max(1, dims.w);
 
     this.ctx.save();
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -388,15 +471,62 @@ export class EditorController {
         }
       : null;
 
-    renderPageToCanvas(this.ctx, s.document, s.elements, s.invoice, s.table, this.store.calculation, s.brand, {
-      pxPerMm,
-      pagePlan: plan,
-      showGuides: true,
-      showSelection: true,
-      selectedIds: this.store.selectedIds,
-      alignmentGuides: this.guides,
-      marqueeRect,
-    });
+    if (this.pageViewMode === 'infinity' && this.pages.length > 1) {
+      this.ctx.fillStyle = '#e5e9ef';
+      this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      const doc = s.document;
+      for (let i = 0; i < this.pages.length; i++) {
+        const plan = this.pages[i]!;
+        const off = this.getPageOffsetMm(i);
+        const tx = Math.round(off.x * pxPerMm);
+        const ty = Math.round(off.y * pxPerMm);
+        const pw = Math.round(doc.widthMm * pxPerMm);
+        const ph = Math.round(doc.heightMm * pxPerMm);
+
+        // Paper shadow
+        this.ctx.save();
+        this.ctx.shadowColor = 'rgba(15, 23, 42, 0.14)';
+        this.ctx.shadowBlur = Math.max(8, 12 * (pxPerMm / MM_TO_CSS_PX));
+        this.ctx.shadowOffsetY = Math.max(2, 4 * (pxPerMm / MM_TO_CSS_PX));
+        this.ctx.fillStyle = '#ffffff';
+        this.ctx.fillRect(tx, ty, pw, ph);
+        this.ctx.restore();
+
+        this.ctx.save();
+        this.ctx.translate(tx, ty);
+        const isActive = i === this.viewport.activePage;
+        renderPageToCanvas(this.ctx, doc, s.elements, s.invoice, s.table, this.store.calculation, s.brand, {
+          pxPerMm,
+          pagePlan: plan,
+          showGuides: true,
+          showSelection: isActive,
+          selectedIds: isActive ? this.store.selectedIds : [],
+          alignmentGuides: isActive ? this.guides : [],
+          marqueeRect: isActive ? marqueeRect : null,
+        });
+        this.ctx.restore();
+
+        // Active page subtle outline
+        if (isActive) {
+          this.ctx.save();
+          this.ctx.strokeStyle = 'rgba(37, 99, 235, 0.72)';
+          this.ctx.lineWidth = Math.max(2, pxPerMm * 0.6);
+          this.ctx.strokeRect(tx, ty, pw, ph);
+          this.ctx.restore();
+        }
+      }
+    } else {
+      const plan = this.pages[this.viewport.activePage] ?? this.pages[0]!;
+      renderPageToCanvas(this.ctx, s.document, s.elements, s.invoice, s.table, this.store.calculation, s.brand, {
+        pxPerMm,
+        pagePlan: plan,
+        showGuides: true,
+        showSelection: true,
+        selectedIds: this.store.selectedIds,
+        alignmentGuides: this.guides,
+        marqueeRect,
+      });
+    }
     this.ctx.restore();
     this.renderRulers();
   }
@@ -521,8 +651,12 @@ export class EditorController {
     const sorted = [...this.store.state.elements].sort((a, b) => b.zIndex - a.zIndex);
     for (const el of sorted) {
       if (!el.visible) continue;
-      if (el.pageMode === 'first' && plan.pageIndex !== 0) continue;
-      if (el.pageMode === 'last' && plan.pageIndex !== plan.totalPages - 1) continue;
+      if (el.targetPage !== undefined) {
+        if (el.targetPage !== plan.pageIndex) continue;
+      } else {
+        if (el.pageMode === 'first' && plan.pageIndex !== 0) continue;
+        if (el.pageMode === 'last' && plan.pageIndex !== plan.totalPages - 1) continue;
+      }
       if (el.kind === 'table' && !plan.tableSlice) continue;
       const shiftY = el.pageMode === 'last' ? plan.lastPageOffsetY : 0;
       const y = el.kind === 'table' && plan.tableSlice
@@ -786,7 +920,7 @@ export class EditorController {
       }
       if (this.editingElementId) this.commitInlineEditor();
       this.canvas.focus();
-      const mm = this.pointerToMm(e.clientX, e.clientY);
+      const rawMm = this.pointerToMm(e.clientX, e.clientY);
 
       if (e.button === 2 || e.button === 1 || this.spacePressed) {
         e.preventDefault();
@@ -794,6 +928,14 @@ export class EditorController {
         startPan(e);
         return;
       }
+
+      // Resolve active page under pointer in Infinity Mode
+      const pageHit = this.pageAtCanvasMm(rawMm.x, rawMm.y);
+      if (this.pageViewMode === 'infinity' && pageHit.pageIndex !== this.viewport.activePage) {
+        this.viewport.activePage = pageHit.pageIndex;
+        this.cb.onPageChange(pageHit.pageIndex, Math.max(1, this.pages.length));
+      }
+      const mm = { x: pageHit.localX, y: pageHit.localY };
 
       if (this.store.canvasLocked) {
         return;
@@ -852,7 +994,9 @@ export class EditorController {
           return;
         }
       }
-      const mm = this.pointerToMm(e.clientX, e.clientY);
+      const rawMm = this.pointerToMm(e.clientX, e.clientY);
+      const activeOff = this.getPageOffsetMm(this.viewport.activePage);
+      const mm = { x: rawMm.x - activeOff.x, y: rawMm.y - activeOff.y };
       this.cb.onCursorMove(mm.x, mm.y);
 
       if (this.drag.type === 'none') {
@@ -987,6 +1131,31 @@ export class EditorController {
         }
       }
       if (this.drag.type === 'move') {
+        // Cross-page transfer in Infinity Mode when element center is dropped on another page
+        if (this.pageViewMode === 'infinity' && this.pages.length > 1 && e) {
+          const rawEnd = this.pointerToMm(e.clientX, e.clientY);
+          const drop = this.pageAtCanvasMm(rawEnd.x, rawEnd.y);
+          if (drop.pageIndex !== this.viewport.activePage) {
+            const oldOff = this.getPageOffsetMm(this.viewport.activePage);
+            const newOff = this.getPageOffsetMm(drop.pageIndex);
+            const shiftX = oldOff.x - newOff.x;
+            const shiftY = oldOff.y - newOff.y;
+            const movedIds = [...this.drag.snapshots.keys()];
+            this.store.mutate(w => {
+              for (const id of movedIds) {
+                const el = w.elements.find(x => x.id === id);
+                if (!el) continue;
+                el.targetPage = drop.pageIndex;
+                el.pageMode = 'all';
+                el.x = Number((el.x + shiftX).toFixed(2));
+                el.y = Number((el.y + shiftY).toFixed(2));
+              }
+            }, { scope: 'document' });
+            this.viewport.activePage = drop.pageIndex;
+            this.cb.onPageChange(drop.pageIndex, Math.max(1, this.pages.length));
+            this.cb.onNotify(`Transferred ${movedIds.length} block${movedIds.length > 1 ? 's' : ''} to Page ${drop.pageIndex + 1}`);
+          }
+        }
         const firstId = this.store.selectedIds[this.store.selectedIds.length - 1];
         const movedEl = firstId ? this.store.state.elements.find(x => x.id === firstId) : undefined;
         if (movedEl) this.lastInsertionMm = { x: movedEl.x, y: movedEl.y };
@@ -1007,8 +1176,13 @@ export class EditorController {
 
     this.canvas.addEventListener('dblclick', e => {
       if (this.store.canvasLocked) return;
-      const mm = this.pointerToMm(e.clientX, e.clientY);
-      const hit = this.hitTestElement(mm.x, mm.y);
+      const rawMm = this.pointerToMm(e.clientX, e.clientY);
+      const pageHit = this.pageAtCanvasMm(rawMm.x, rawMm.y);
+      if (this.pageViewMode === 'infinity' && pageHit.pageIndex !== this.viewport.activePage) {
+        this.viewport.activePage = pageHit.pageIndex;
+        this.cb.onPageChange(pageHit.pageIndex, Math.max(1, this.pages.length));
+      }
+      const hit = this.hitTestElement(pageHit.localX, pageHit.localY);
       if (!hit) return;
       if (['text', 'heading', 'info-box', 'badge'].includes(hit.kind)) {
         this.openInlineEditor(hit);
@@ -1045,7 +1219,12 @@ export class EditorController {
         return;
       }
       if (this.store.canvasLocked) return;
-      if ((e.key === 'Delete' || e.key === 'Backspace') && this.store.selectedIds.length > 0) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const targetEl = e.target as HTMLElement | null;
+      const isEditingField = (node: HTMLElement | null): boolean =>
+        Boolean(node && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || node.isContentEditable));
+      if (isEditingField(targetEl) || isEditingField(activeEl)) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && this.store.selectedIds.length > 0 && document.activeElement === this.canvas) {
         e.preventDefault();
         this.deleteSelected();
         return;

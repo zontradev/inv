@@ -12,6 +12,7 @@ import { reflowLayoutToDocument } from '../../engine/document/layoutReflow.ts';
 import { deleteSizePreset, listSizePresets, saveSizePreset } from '../../engine/storage/indexedDb.ts';
 import { createId } from '../../utils/id.ts';
 import { btn, el, fieldWrap, numInput, selectInput, textInput } from '../dom.ts';
+import { openConfirmDialog } from './CustomDialog.ts';
 
 export function openDocumentSizeModal(store: StudioStore, notify: (msg: string) => void): void {
   const dialog = el('dialog', 'eis-modal eis-modal-lg');
@@ -153,6 +154,28 @@ export function openDocumentSizeModal(store: StudioStore, notify: (msg: string) 
   const footer = el('div', 'eis-modal-footer');
   footer.append(
     btn('Cancel', () => dialog.close(), { className: 'eis-btn' }),
+    btn('Use Blank Page', async () => {
+      const ok = await openConfirmDialog({
+        title: 'Start Blank Page',
+        message: `Clear all elements on the current page and start a blank ${format} (${widthMm.toFixed(0)} × ${heightMm.toFixed(0)} mm) sheet? You can re-add essential blocks from the Right Document Inspector.`,
+        confirmLabel: 'Create Blank Page',
+        cancelLabel: 'Cancel',
+      });
+      if (!ok) return;
+      const oldDoc = store.state.document;
+      const nextDoc = {
+        ...structuredClone(oldDoc),
+        format,
+        widthMm: Number(widthMm.toFixed(2)),
+        heightMm: Number(heightMm.toFixed(2)),
+        orientation,
+        unit,
+        margins: { ...margins },
+      };
+      store.replaceDocument(nextDoc, [], store.state.table);
+      notify(`Created blank ${format} page — add blocks from Right Inspector`);
+      dialog.close();
+    }, { className: 'eis-btn' }),
     btn('Apply Size & Reflow', () => {
       const oldDoc = store.state.document;
       const nextDoc = {

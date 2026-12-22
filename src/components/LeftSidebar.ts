@@ -92,8 +92,15 @@ import { ProjectsView } from './ProjectsView.ts';
 import { reflowLayoutToDocument, validateDocumentLayout } from '../engine/document/layoutReflow.ts';
 import { renderThumbnailDataUrl } from '../engine/export/exportManager.ts';
 import { addDaysISO, formatMoney, sanitizeFilename } from '../utils/formatters.ts';
+import {
+  BUILT_IN_ORDER_SHEET_TEMPLATES,
+  ORDER_SHEET_CATEGORIES,
+  ORDER_SHEET_SECTION_REGISTRY,
+  createBlankOrderRows,
+} from '../templates/orderSheetCatalog.ts';
 import { createId } from '../utils/id.ts';
 import { btn, el, fieldWrap, lucideIcon, numInput, selectInput, textArea, textInput } from './dom.ts';
+import { attachSheetDrag } from './sheetDrag.ts';
 import { openSignatureStudio } from './modals/SignatureModal.ts';
 import { openCatalogModal } from './modals/CatalogModal.ts';
 import { openApplyTemplateModal } from './modals/ApplyTemplateModal.ts';
@@ -108,6 +115,8 @@ export class LeftSidebar {
   private activeTab: SidebarTab = 'templates';
   private dataSubTab: 'parties' | 'items' | 'columns' | 'billing' = 'items';
   private tplCategory: TemplateCategory | 'All' = 'All';
+  private templateLibraryView: 'invoice' | 'order_sheet' = 'invoice';
+  private orderSheetCategory: TemplateCategory | 'All' = 'All';
   private tplSector: IndustrySector | 'All' = 'All';
   private showRecommender = false;
   private tplSearch = '';
@@ -379,6 +388,24 @@ export class LeftSidebar {
     this.drawer.replaceChildren();
     const h = el('div', 'eis-drawer-head');
     const grab = el('div', 'eis-sheet-grab');
+    grab.title = 'Drag up/down to resize or close';
+    const setDrawerDetent = (detent: 'peek' | 'half' | 'full') => {
+      this.drawer.classList.remove('drawer-peek', 'drawer-half', 'drawer-full');
+      this.drawer.classList.add(`drawer-${detent}`);
+    };
+    attachSheetDrag({
+      handle: grab,
+      sheet: this.drawer,
+      onTap: () => {
+        const next = this.drawer.classList.contains('drawer-full') ? 'half' : 'full';
+        setDrawerDetent(next);
+      },
+      onClose: () => {
+        this.drawer.classList.remove('drawer-peek', 'drawer-half', 'drawer-full');
+        this.setDrawerOpen(false);
+      },
+      onDetent: setDrawerDetent,
+    });
     const titleRow = el('div', 'eis-spread');
     titleRow.append(
       el('h3', '', title),
@@ -398,23 +425,144 @@ export class LeftSidebar {
     const key = tpl.metadata.id;
     const hit = this.thumbCache.get(key);
     if (hit) return hit;
+    const isOrder = 'templateKind' in tpl && (tpl as { templateKind?: string }).templateKind === 'order_sheet';
+    const previewInvoice = isOrder
+      ? {
+          ...this.store.state.invoice,
+          documentMode: 'order_sheet' as const,
+          title: (tpl as { defaultTitle?: string }).defaultTitle ?? 'ORDER SHEET',
+          orderSheetSettings: {
+            calculationEnabled: false,
+            autoFillCatalogueData: false,
+            defaultQuantity: null,
+            defaultPrice: null,
+            blankFieldStrategy: 'blank' as const,
+          },
+          items: createBlankOrderRows((tpl as { blankRows?: number }).blankRows ?? 14),
+        }
+      : this.store.state.invoice;
     const url = renderThumbnailDataUrl(
       tpl.document,
       tpl.elements,
-      this.store.state.invoice,
+      previewInvoice,
       tpl.table,
       this.store.calculation,
       tpl.brand,
-      190,
-      220,
+      isOrder && tpl.document.orientation === 'landscape' ? 240 : 190,
+      isOrder && tpl.document.orientation === 'landscape' ? 170 : 220,
     );
     this.thumbCache.set(key, url);
     return url;
   }
 
+  private buildLibraryViewSelector(): HTMLElement {
+    const bar = el('div', 'eis-dual-mode-bar mb-2');
+    bar.append(
+      btn('Invoice', () => {
+        if (this.templateLibraryView === 'invoice') return;
+        this.templateLibraryView = 'invoice';
+        this.renderTemplates();
+      }, { className: 'eis-btn-xs' + (this.templateLibraryView === 'invoice' ? ' active' : '') }),
+      btn('Order Sheet', () => {
+        if (this.templateLibraryView === 'order_sheet') return;
+        this.templateLibraryView = 'order_sheet';
+        this.renderTemplates();
+      }, { className: 'eis-btn-xs' + (this.templateLibraryView === 'order_sheet' ? ' active' : '') }),
+    );
+    return bar;
+  }
+
   private renderTemplates(): void {
-    this.drawerHeader('Template Library', 'Real vector-accurate designs from POS receipts to SWIFT international billing.');
+    const isOrderView = this.templateLibraryView === 'order_sheet';
+    this.drawerHeader(
+      isOrderView ? 'Order Sheet Templates' : 'Invoice Templates',
+      isOrderView
+        ? 'Independent blank write-in order sheets & ledger books — separate from invoices.'
+        : 'Real vector-accurate designs from POS receipts to SWIFT international billing.',
+    );
     const body = el('div', 'eis-drawer-body');
+    body.append(this.buildLibraryViewSelector());
+
+    if (isOrderView) {
+      const search = textInput(this.tplSearch, v => {
+        this.tplSearch = v;
+        renderOrderGrid();
+      }, 'Search order sheets...');
+      body.append(search);
+
+      const cats = el('div', 'eis-chip-row mt-2');
+      const allCats: (TemplateCategory | 'All')[] = ['All', ...ORDER_SHEET_CATEGORIES];
+      allCats.forEach(cat => {
+        const label = cat === 'All' ? 'All' : cat.split(' ')[0]!;
+        const c = btn(label, () => {
+          this.orderSheetCategory = cat;
+          this.renderTemplates();
+        }, { className: 'eis-chip' + (this.orderSheetCategory === cat ? ' active' : '') });
+        c.title = cat;
+        cats.append(c);
+      });
+      body.append(cats);
+
+      const grid = el('div', 'tpl-grid');
+      const renderOrderGrid = () => {
+        grid.replaceChildren();
+        const q = this.tplSearch.trim().toLowerCase();
+        const filtered = BUILT_IN_ORDER_SHEET_TEMPLATES.filter(t => {
+          if (this.orderSheetCategory !== 'All' && t.metadata.category !== this.orderSheetCategory) return false;
+          if (q && !(`${t.metadata.name} ${t.metadata.description} ${t.metadata.features.join(' ')}`).toLowerCase().includes(q)) return false;
+          return true;
+        });
+        filtered.forEach(tpl => {
+          const card = el('button', 'tpl-card' + (this.store.state.activeTemplateId === tpl.metadata.id ? ' active' : ''));
+          card.type = 'button';
+          const thumbWrap = el('div', 'tpl-thumb');
+          const img = el('img');
+          img.alt = tpl.metadata.name;
+          img.loading = 'lazy';
+          img.src = this.getThumbnail(tpl);
+          const dimBadge = el('span', 'tpl-dim-badge eis-num', tpl.metadata.paperFormat);
+          thumbWrap.append(img, dimBadge);
+
+          const meta = el('div', 'tpl-meta');
+          meta.append(el('strong', '', tpl.metadata.name), el('span', 'eis-muted', tpl.metadata.category));
+          const tags = el('div', 'tpl-tags');
+          tpl.metadata.features.slice(0, 2).forEach(f => tags.append(el('span', 'tpl-tag', f)));
+          meta.append(tags);
+
+          card.append(thumbWrap, meta);
+          card.addEventListener('click', () => {
+            openApplyTemplateModal(tpl, action => {
+              const blankItems = createBlankOrderRows(tpl.blankRows);
+              if (action === 'new-page') {
+                this.store.addTemplateAsNewPage(tpl, true);
+              } else {
+                this.store.applyTemplate(tpl, true);
+              }
+              this.store.mutate(w => {
+                w.invoice.documentMode = 'order_sheet';
+                w.invoice.title = tpl.defaultTitle;
+                w.invoice.orderSheetSettings = {
+                  calculationEnabled: false,
+                  autoFillCatalogueData: false,
+                  defaultQuantity: null,
+                  defaultPrice: null,
+                  blankFieldStrategy: 'blank',
+                };
+                w.invoice.items = blankItems;
+              }, { scope: 'document', recalc: true });
+              this.onFitCanvas();
+              this.notify(`Loaded Order Sheet "${tpl.metadata.name}" (${tpl.blankRows} blank rows)`);
+              this.renderTemplates();
+            });
+          });
+          grid.append(card);
+        });
+      };
+      renderOrderGrid();
+      body.append(grid);
+      this.drawer.append(body);
+      return;
+    }
 
     const search = textInput(this.tplSearch, v => {
       this.tplSearch = v;
@@ -796,8 +944,79 @@ export class LeftSidebar {
   }
 
   private renderSections(): void {
-    this.drawerHeader('Invoice Structure (28 Sections)', 'Hide unused fields, rename labels, or add custom sections.');
+    const isOrderSheet = this.store.state.invoice.documentMode === 'order_sheet';
+    this.drawerHeader(
+      isOrderSheet ? 'Order Sheet Sections' : 'Invoice Structure (28 Sections)',
+      isOrderSheet
+        ? 'Independent Order Sheet section registry for customer ordering & fulfillment.'
+        : 'Hide unused fields, rename labels, or add custom sections.',
+    );
     const body = el('div', 'eis-drawer-body');
+
+    if (isOrderSheet) {
+      const seenGroups: string[] = [];
+      ORDER_SHEET_SECTION_REGISTRY.forEach(entry => {
+        if (!seenGroups.includes(entry.group)) seenGroups.push(entry.group);
+      });
+      seenGroups.forEach(group => {
+        const block = el('div', 'eis-section-block');
+        block.append(el('div', 'eis-field-label', group));
+        ORDER_SHEET_SECTION_REGISTRY.filter(e => e.group === group).forEach(entry => {
+          const sec = this.store.state.invoice.sections[entry.id];
+          if (!sec) return;
+          const row = el('div', 'sec-row' + (sec.visible ? '' : ' muted'));
+          const toggle = btn('', () => {
+            this.store.mutate(w => {
+              w.invoice.sections[entry.id].visible = !w.invoice.sections[entry.id].visible;
+            }, { scope: 'data' });
+            this.renderSections();
+          }, { icon: sec.visible ? Eye : EyeOff, className: 'eis-icon-btn', title: sec.visible ? 'Hide section' : 'Show section', size: 14 });
+          const lbl = textInput(sec.label || entry.label, v => {
+            this.store.mutate(w => { w.invoice.sections[entry.id].label = v; }, { scope: 'visual', coalesceKey: `sec.${entry.id}` });
+          });
+          lbl.className = 'eis-input-bare';
+          row.append(toggle, lbl);
+          block.append(row);
+        });
+        body.append(block);
+      });
+
+      const customSec = el('div', 'eis-section-block');
+      customSec.append(el('div', 'eis-field-label', 'Custom Order Fields'));
+      this.store.state.invoice.customSections.forEach((cs, idx) => {
+        const card = el('div', 'eis-mini-card');
+        card.append(
+          textInput(cs.title, v => this.store.mutate(w => { w.invoice.customSections[idx]!.title = v; }, { scope: 'visual', coalesceKey: `cs.${cs.id}.t` }), 'Field title'),
+          textArea(cs.body, v => this.store.mutate(w => { w.invoice.customSections[idx]!.body = v; }, { scope: 'visual', coalesceKey: `cs.${cs.id}.b` }), 2, 'Blank write-in line or instructions'),
+          btn('Remove', () => {
+            this.store.mutate(w => {
+              w.invoice.customSections.splice(idx, 1);
+              w.elements = w.elements.filter(e => e.customSectionId !== cs.id);
+            }, { scope: 'document' });
+            this.renderSections();
+          }, { icon: Trash2, className: 'eis-btn-sm' }),
+        );
+        customSec.append(card);
+      });
+      customSec.append(btn('Add Custom Order Field', () => {
+        const id = createId('csec');
+        const b = this.store.state.brand;
+        this.store.mutate(w => {
+          w.invoice.customSections.push({ id, title: 'Custom Field', body: '________________________________________', visible: true });
+          w.elements.push(createElement({
+            kind: 'section', customSectionId: id, name: 'Custom Order Field',
+            x: w.document.margins.left, y: Math.min(w.document.heightMm - 40, 175), w: 92, h: 16,
+            zIndex: w.elements.reduce((m, e) => Math.max(m, e.zIndex), 0) + 1,
+            style: createDefaultStyle({ fill: b.surface, radiusMm: 1.5, paddingMm: 2.5 }, b),
+          }, b));
+        }, { scope: 'document' });
+        this.renderSections();
+        this.notify('Added custom order field');
+      }, { icon: Plus, className: 'eis-btn' }));
+      body.append(customSec);
+      this.drawer.append(body);
+      return;
+    }
 
     const presets = el('div', 'eis-chip-row');
     (['compact', 'standard', 'corporate', 'wire'] as const).forEach(pName => {
@@ -912,7 +1131,13 @@ export class LeftSidebar {
   }
 
   private renderData(): void {
-    this.drawerHeader('Invoice Data & Table', 'Edit billing parties, product rows, custom columns, taxes & wire details.');
+    const isOrderSheetData = this.store.state.invoice.documentMode === 'order_sheet';
+    this.drawerHeader(
+      isOrderSheetData ? 'Order Sheet Data & Table' : 'Invoice Data & Table',
+      isOrderSheetData
+        ? 'Edit order rows, SKUs, units, remarks, delivery status & columns.'
+        : 'Edit billing parties, product rows, custom columns, taxes & wire details.',
+    );
     const seg = el('div', 'eis-seg-bar compact');
     (['parties', 'items', 'columns', 'billing'] as const).forEach(sub => {
       const lbl = sub === 'parties' ? 'Parties' : sub === 'items' ? 'Items' : sub === 'columns' ? 'Columns' : 'Tax/Wire';
@@ -1112,7 +1337,7 @@ export class LeftSidebar {
         entries.push({ type: 'item', index: idx, item: it });
       }
 
-      const ROW_H = 104;
+      const ROW_H = inv.documentMode === 'order_sheet' ? 134 : 104;
       const scroller = el('div', 'virtual-items-scroller');
       const spacer = el('div', 'virtual-items-spacer');
       spacer.style.height = `${Math.max(100, entries.length * ROW_H)}px`;
@@ -1173,24 +1398,50 @@ export class LeftSidebar {
           const nums = el('div', 'item-v-nums');
           const lineCalc = this.store.calculation.lines[i];
           const amtEl = el('span', 'item-v-total eis-num', formatMoney(lineCalc?.total ?? 0, inv.settings.currency, inv.settings.decimals));
-          nums.append(
-            fieldWrap('Qty', numInput(item.quantity, v => {
-              this.store.mutate(w => { w.invoice.items[i]!.quantity = Math.max(0, v); }, { scope: 'data', coalesceKey: `it.${i}.q` });
-              amtEl.textContent = formatMoney(this.store.calculation.lines[i]?.total ?? 0, inv.settings.currency, inv.settings.decimals);
-            }, { min: 0 })),
-            fieldWrap('Price', numInput(item.price, v => {
-              this.store.mutate(w => { w.invoice.items[i]!.price = Math.max(0, v); }, { scope: 'data', coalesceKey: `it.${i}.p` });
-              amtEl.textContent = formatMoney(this.store.calculation.lines[i]?.total ?? 0, inv.settings.currency, inv.settings.decimals);
-            }, { min: 0 })),
-            fieldWrap('Tax%', numInput(item.tax ?? inv.settings.taxRate, v => {
-              this.store.mutate(w => { w.invoice.items[i]!.tax = Math.max(0, Math.min(100, v)); }, { scope: 'data', coalesceKey: `it.${i}.t` });
-              amtEl.textContent = formatMoney(this.store.calculation.lines[i]?.total ?? 0, inv.settings.currency, inv.settings.decimals);
-            }, { min: 0, max: 100 })),
-            fieldWrap('SKU', textInput(item.sku, v => {
-              this.store.mutate(w => { w.invoice.items[i]!.sku = v; }, { scope: 'data', coalesceKey: `it.${i}.s` });
-            }, 'SKU')),
-          );
-          card.append(top, nums, amtEl);
+          const isOs = inv.documentMode === 'order_sheet';
+          if (isOs) {
+            nums.append(
+              fieldWrap('SKU', textInput(item.sku, v => {
+                this.store.mutate(w => { w.invoice.items[i]!.sku = v; }, { scope: 'data', coalesceKey: `it.${i}.s` });
+              }, 'Code')),
+              fieldWrap('Unit', textInput(item.unit, v => {
+                this.store.mutate(w => { w.invoice.items[i]!.unit = v; }, { scope: 'data', coalesceKey: `it.${i}.u` });
+              }, 'pcs')),
+              fieldWrap('Qty', numInput(item.quantity, v => {
+                const n = Math.max(0, v);
+                this.store.mutate(w => {
+                  w.invoice.items[i]!.quantity = n;
+                  w.invoice.items[i]!.quantityBlank = n === 0;
+                }, { scope: 'data', coalesceKey: `it.${i}.q` });
+              }, { min: 0 })),
+              fieldWrap('Status', textInput(item.deliveryStatus ?? '', v => {
+                this.store.mutate(w => { w.invoice.items[i]!.deliveryStatus = v; }, { scope: 'data', coalesceKey: `it.${i}.ds` });
+              }, 'Status')),
+            );
+            const remInp = textInput(item.remarks ?? '', v => {
+              this.store.mutate(w => { w.invoice.items[i]!.remarks = v; }, { scope: 'data', coalesceKey: `it.${i}.rm` });
+            }, 'Remarks / notes...');
+            card.append(top, nums, remInp);
+          } else {
+            nums.append(
+              fieldWrap('Qty', numInput(item.quantity, v => {
+                this.store.mutate(w => { w.invoice.items[i]!.quantity = Math.max(0, v); }, { scope: 'data', coalesceKey: `it.${i}.q` });
+                amtEl.textContent = formatMoney(this.store.calculation.lines[i]?.total ?? 0, inv.settings.currency, inv.settings.decimals);
+              }, { min: 0 })),
+              fieldWrap('Price', numInput(item.price, v => {
+                this.store.mutate(w => { w.invoice.items[i]!.price = Math.max(0, v); }, { scope: 'data', coalesceKey: `it.${i}.p` });
+                amtEl.textContent = formatMoney(this.store.calculation.lines[i]?.total ?? 0, inv.settings.currency, inv.settings.decimals);
+              }, { min: 0 })),
+              fieldWrap('Tax%', numInput(item.tax ?? inv.settings.taxRate, v => {
+                this.store.mutate(w => { w.invoice.items[i]!.tax = Math.max(0, Math.min(100, v)); }, { scope: 'data', coalesceKey: `it.${i}.t` });
+                amtEl.textContent = formatMoney(this.store.calculation.lines[i]?.total ?? 0, inv.settings.currency, inv.settings.decimals);
+              }, { min: 0, max: 100 })),
+              fieldWrap('SKU', textInput(item.sku, v => {
+                this.store.mutate(w => { w.invoice.items[i]!.sku = v; }, { scope: 'data', coalesceKey: `it.${i}.s` });
+              }, 'SKU')),
+            );
+            card.append(top, nums, amtEl);
+          }
           layer.append(card);
         }
       };

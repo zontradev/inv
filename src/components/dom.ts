@@ -65,6 +65,13 @@ export function textInput(value: string, onInput: (v: string) => void, placehold
   const inp = el('input', 'eis-input');
   inp.type = type;
   inp.value = value;
+  const ph = placeholder.toLowerCase();
+  const wantsAutofill = /address|street|city|postal|zip|card|iban|email|phone|tel/.test(ph) || type === 'email' || type === 'tel';
+  if (!wantsAutofill) {
+    inp.autocomplete = 'off';
+    inp.setAttribute('data-form-type', 'other');
+    inp.setAttribute('data-lpignore', 'true');
+  }
   if (placeholder) inp.placeholder = placeholder;
   inp.addEventListener('input', () => onInput(inp.value));
   return inp;
@@ -73,12 +80,18 @@ export function textInput(value: string, onInput: (v: string) => void, placehold
 export function numInput(value: number, onInput: (v: number) => void, opts: { min?: number; max?: number; step?: number } = {}): HTMLInputElement {
   const inp = el('input', 'eis-input eis-num');
   inp.type = 'number';
+  inp.autocomplete = 'off';
+  inp.inputMode = 'decimal';
+  inp.setAttribute('data-form-type', 'other');
+  inp.setAttribute('data-lpignore', 'true');
   if (opts.min !== undefined) inp.min = String(opts.min);
   if (opts.max !== undefined) inp.max = String(opts.max);
   inp.step = String(opts.step ?? 'any');
   inp.value = Number.isFinite(value) ? String(value) : '0';
   inp.addEventListener('input', () => {
-    const n = Number(inp.value);
+    const raw = inp.value.trim();
+    if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+    const n = Number(raw);
     if (Number.isFinite(n)) onInput(n);
   });
   return inp;

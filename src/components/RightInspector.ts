@@ -11,6 +11,7 @@ import {
   ArrowUpToLine,
   Bug,
   ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   EyeOff,
@@ -31,7 +32,7 @@ import type { StudioStore } from '../state/studioStore.ts';
 import type { EditorController } from '../engine/canvas/editorController.ts';
 import type { CanvasElement, PageMode } from '../types/canvas.ts';
 import { formatUnit, mmToUnit, unitToMm } from '../engine/document/paperSizes.ts';
-import { validateDocumentLayout, reflowLayoutToDocument } from '../engine/document/layoutReflow.ts';
+import { validateDocumentLayout, fixElementsToSafeZone } from '../engine/document/layoutReflow.ts';
 import { fontManager } from '../engine/fonts/fontManager.ts';
 import { FONT_CATEGORIES } from '../engine/fonts/fontCatalog.ts';
 import type { FontCategory } from '../types/font.ts';
@@ -40,6 +41,7 @@ import { formatMoney } from '../utils/formatters.ts';
 import { btn, el, fieldWrap, lucideIcon, numInput, selectInput, textArea, textInput } from './dom.ts';
 import { openSignatureStudio } from './modals/SignatureModal.ts';
 import { openDocumentSizeModal } from './modals/DocumentSizeModal.ts';
+import { attachSheetDrag } from './sheetDrag.ts';
 
 export class RightInspector {
   public root: HTMLElement;
@@ -48,7 +50,8 @@ export class RightInspector {
   private mobileSheetBar = el('div', 'eis-insp-sheet-bar');
   private mobilePills = el('div', 'eis-insp-pills');
   private mobileSubView: 'layers' | 'preflight' = 'layers';
-  public sheetDetent: 'peek' | 'expanded' = 'peek';
+  public sheetDetent: 'peek' | 'half' | 'full' | 'expanded' = 'peek';
+  private summaryCollapsed = false;
   private fontDrawerOpen = false;
   private fontSearch = '';
   private fontCategory: FontCategory | 'All' | 'Recent' = 'All';
@@ -57,10 +60,11 @@ export class RightInspector {
   private onBackgroundChange?: () => void;
   public panelOpen = true;
 
-  public setSheetDetent(detent: 'peek' | 'expanded'): void {
+  public setSheetDetent(detent: 'peek' | 'half' | 'full' | 'expanded'): void {
     this.sheetDetent = detent;
-    this.root.classList.toggle('detent-peek', detent === 'peek');
-    this.root.classList.toggle('detent-expanded', detent === 'expanded');
+    this.root.classList.remove('detent-peek', 'detent-half', 'detent-full', 'detent-expanded');
+    this.root.classList.add(`detent-${detent}`);
+    if (detent === 'full') this.root.classList.add('detent-expanded');
   }
 
   public setPanelOpen(open: boolean): void {
@@ -99,14 +103,20 @@ export class RightInspector {
     this.root = el('aside', 'eis-right-panel no-print');
     this.root.setAttribute('aria-label', 'Properties panel');
     const grab = el('div', 'eis-sheet-grab');
-    grab.title = 'Tap to expand or collapse sheet';
+    grab.title = 'Drag up/down to resize or close sheet';
     const barRow = el('div', 'eis-spread');
     const titleEl = el('strong', 'eis-insp-sheet-title', 'Inspector & Layers');
     titleEl.style.cursor = 'pointer';
     const toggleDetent = () => {
-      this.setSheetDetent(this.sheetDetent === 'peek' ? 'expanded' : 'peek');
+      this.setSheetDetent(this.sheetDetent === 'peek' ? 'half' : this.sheetDetent === 'half' ? 'full' : 'peek');
     };
-    grab.addEventListener('click', toggleDetent);
+    attachSheetDrag({
+      handle: grab,
+      sheet: this.root,
+      onTap: toggleDetent,
+      onClose: () => this.setPanelOpen(false),
+      onDetent: d => this.setSheetDetent(d),
+    });
     titleEl.addEventListener('click', toggleDetent);
     barRow.append(
       titleEl,
@@ -159,6 +169,32 @@ export class RightInspector {
     const d = c.decimals;
 
     this.summaryFooter.replaceChildren();
+    this.summaryFooter.classList.toggle('collapsed', this.summaryCollapsed);
+
+    const toggleRow = el('div', 'sum-toggle-row');
+    const grandLabel = set.isCreditNote ? 'Credit Total' : 'Grand Total';
+    const grandVal = formatMoney(c.grandTotal, cur, d);
+    const toggleBtn = btn('', () => {
+      this.summaryCollapsed = !this.summaryCollapsed;
+      this.refreshSummary();
+    }, {
+      icon: this.summaryCollapsed ? ChevronUp : ChevronDown,
+      className: 'eis-icon-btn sum-toggle-btn',
+      title: this.summaryCollapsed ? 'Show totals breakdown' : 'Hide totals breakdown',
+      size: 14,
+    });
+    if (this.summaryCollapsed) {
+      toggleRow.append(
+        el('span', 'sum-mini-label', grandLabel),
+        el('strong', 'eis-num sum-mini-val', grandVal),
+        toggleBtn,
+      );
+      this.summaryFooter.append(toggleRow);
+      return;
+    }
+    toggleRow.append(el('span', 'sum-mini-label', 'Summary'), toggleBtn);
+    this.summaryFooter.append(toggleRow);
+
     const rows: [string, string, string?][] = [
       ['Subtotal', formatMoney(c.subtotal, cur, d)],
     ];
@@ -172,7 +208,7 @@ export class RightInspector {
     if (c.shipping > 0 || c.feesTotal > 0) {
       rows.push(['Shipping & Fees', formatMoney(c.shipping + c.feesTotal, cur, d)]);
     }
-    rows.push([set.isCreditNote ? 'Credit Total' : 'Grand Total', formatMoney(c.grandTotal, cur, d), 'grand']);
+    rows.push([grandLabel, grandVal, 'grand']);
     if (c.fxConvertedTotal !== null && set.fxTargetCurrency) {
       rows.push([`FX (${set.fxTargetCurrency})`, formatMoney(c.fxConvertedTotal, set.fxTargetCurrency, d)]);
     }
@@ -190,6 +226,7 @@ export class RightInspector {
   }
 
   render(): void {
+    const prevScroll = this.body.scrollTop;
     this.body.replaceChildren();
     this.renderMobilePills();
     const selected = this.store.getSelectedElements();
@@ -206,6 +243,9 @@ export class RightInspector {
       this.renderElementInspector(selected[0]!);
     }
     this.refreshSummary();
+    if (prevScroll > 0) {
+      this.body.scrollTop = prevScroll;
+    }
   }
 
   private renderBackgroundInspector(): void {
@@ -384,6 +424,147 @@ export class RightInspector {
 
     if (isMobile && this.mobileSubView !== 'preflight') return;
 
+    // Missing Essential / Default Blocks — 1-click restore even on a Blank Page
+    if (!isMobile) {
+      const essentialDefs: {
+        key: string;
+        label: string;
+        kind: CanvasElement['kind'];
+        sectionId?: CanvasElement['sectionId'];
+        w: number;
+        h: number;
+        x: number;
+        y: number;
+      }[] = (() => {
+        const safeL = doc.margins.left;
+        const safeT = doc.margins.top;
+        const safeW = Math.max(40, doc.widthMm - doc.margins.left - doc.margins.right);
+        const safeB = doc.heightMm - doc.margins.bottom;
+
+        // Smart slot calculation for Product & Service Table between upper header/bill-to blocks and lower totals/bank blocks
+        const upperBlocks = s.elements.filter(e =>
+          e.visible &&
+          (e.kind === 'logo' || e.kind === 'heading' ||
+            (e.kind === 'section' && ['company-info', 'customer-info', 'billing-address', 'shipping-address', 'invoice-meta'].includes(e.sectionId ?? '')) ||
+            (e.kind === 'divider' && e.y < doc.heightMm * 0.45)),
+        );
+        const lowerBlocks = s.elements.filter(e =>
+          e.visible &&
+          (e.kind === 'totals' || e.kind === 'signature' || e.kind === 'qr' ||
+            (e.kind === 'section' && ['bank-details', 'notes', 'terms-conditions', 'footer-info'].includes(e.sectionId ?? ''))),
+        );
+        const topBottom = upperBlocks.length > 0 ? Math.max(...upperBlocks.map(e => e.y + e.h)) : safeT + 46;
+        const lowTop = lowerBlocks.length > 0 ? Math.min(...lowerBlocks.map(e => e.y)) : safeB - 48;
+        const tblY = Number(Math.min(safeB - 32, topBottom + 6).toFixed(2));
+        const tblH = Number(Math.max(36, Math.min(safeB - tblY - 8, lowTop - tblY - 6)).toFixed(2));
+
+        return [
+          { key: 'logo', label: 'Company Logo', kind: 'logo', w: Math.min(64, safeW * 0.4), h: 16, x: safeL, y: safeT },
+          { key: 'company', label: 'Company Information', kind: 'section', sectionId: 'company-info', w: Math.min(92, safeW * 0.48), h: 28, x: safeL, y: safeT + 18 },
+          { key: 'bill-to', label: 'Bill To', kind: 'section', sectionId: 'customer-info', w: Math.min(92, safeW * 0.48), h: 28, x: safeL, y: safeT + 50 },
+          { key: 'table', label: 'Product & Service Table', kind: 'table', w: safeW, h: tblH, x: safeL, y: tblY },
+          { key: 'totals', label: 'Totals & Balance', kind: 'totals', w: Math.min(76, safeW * 0.42), h: 34, x: safeL + safeW - Math.min(76, safeW * 0.42), y: Math.max(safeT + 60, safeB - 70) },
+          { key: 'bank', label: 'Bank & Wire Details', kind: 'section', sectionId: 'bank-details', w: Math.min(92, safeW * 0.48), h: 28, x: safeL, y: Math.max(safeT + 60, safeB - 70) },
+          { key: 'signature', label: 'Authorized Signature', kind: 'signature', w: Math.min(54, safeW * 0.34), h: 24, x: safeL + safeW - Math.min(54, safeW * 0.34), y: Math.max(safeT + 80, safeB - 34) },
+          { key: 'qr', label: 'Payment QR', kind: 'qr', w: 22, h: 22, x: safeL, y: Math.max(safeT + 80, safeB - 34) },
+        ];
+      })();
+
+      const missing = essentialDefs.filter(d => !s.elements.some(e =>
+        e.visible && e.kind === d.kind && (!d.sectionId || e.sectionId === d.sectionId),
+      ));
+      if (missing.length > 0) {
+        const missSec = el('div', 'eis-section-block mt-3');
+        missSec.append(el('div', 'eis-field-label', `Missing Essential Blocks (${missing.length})`));
+        missing.forEach(def => {
+          const row = el('div', 'eis-spread mt-1');
+          row.append(
+            el('span', 'eis-muted', def.label),
+            btn('+ Add', () => {
+              const existingHidden = this.store.state.elements.find(e =>
+                !e.visible && e.kind === def.kind && (!def.sectionId || e.sectionId === def.sectionId),
+              );
+              if (existingHidden) {
+                this.store.mutate(w => {
+                  const t = w.elements.find(e => e.id === existingHidden.id);
+                  if (t) {
+                    t.visible = true;
+                    if (def.kind === 'table') {
+                      t.x = def.x;
+                      t.y = def.y;
+                      t.w = def.w;
+                      t.h = def.h;
+                    }
+                  }
+                  if (def.kind === 'logo') w.invoice.sections.logo.visible = true;
+                  if (def.sectionId && w.invoice.sections[def.sectionId]) w.invoice.sections[def.sectionId].visible = true;
+                  if (def.kind === 'signature') w.invoice.sections.signature.visible = true;
+                  if (def.kind === 'qr') w.invoice.sections['qr-code'].visible = true;
+                }, { scope: 'document', recalc: true });
+                this.store.setSelection([existingHidden.id]);
+                this.notify(`Restored ${def.label}`);
+              } else {
+                const newId = `${def.key}-${Date.now()}`;
+                this.store.mutate(w => {
+                  if (def.kind === 'logo') w.invoice.sections.logo.visible = true;
+                  if (def.sectionId && w.invoice.sections[def.sectionId]) w.invoice.sections[def.sectionId].visible = true;
+                  if (def.kind === 'signature') w.invoice.sections.signature.visible = true;
+                  if (def.kind === 'qr') w.invoice.sections['qr-code'].visible = true;
+                  w.elements.push({
+                    id: newId,
+                    name: def.label,
+                    kind: def.kind,
+                    sectionId: def.sectionId,
+                    x: def.x,
+                    y: def.y,
+                    w: def.w,
+                    h: def.h,
+                    rotation: 0,
+                    zIndex: w.elements.length + 1,
+                    visible: true,
+                    locked: false,
+                    groupId: null,
+                    pageMode: def.kind === 'totals' || def.kind === 'signature' || def.kind === 'qr' ? 'last' : def.kind === 'logo' || def.sectionId === 'company-info' || def.sectionId === 'customer-info' ? 'first' : 'all',
+                    style: {
+                      fill: 'transparent',
+                      gradient: null,
+                      stroke: 'transparent',
+                      strokeWidthMm: 0,
+                      strokeDash: 'solid',
+                      radiusMm: 1.5,
+                      opacity: 1,
+                      paddingMm: 1,
+                      shadow: { enabled: false, blurMm: 2, offsetXMm: 0, offsetYMm: 1, color: 'rgba(15,23,42,0.1)' },
+                      text: {
+                        fontFamily: w.brand.bodyFont,
+                        fontSizePt: 8.5,
+                        fontWeight: 500,
+                        italic: false,
+                        underline: false,
+                        color: w.brand.primary,
+                        align: 'left',
+                        verticalAlign: 'top',
+                        lineHeight: 1.35,
+                        letterSpacing: 0,
+                        uppercase: false,
+                      },
+                    },
+                  });
+                }, { scope: 'document', recalc: true });
+                this.store.setSelection([newId]);
+                this.notify(`Added ${def.label}`);
+              }
+              this.editor.recomputePages();
+              this.editor.requestRender();
+              this.render();
+            }, { className: 'eis-btn-xs' }),
+          );
+          missSec.append(row);
+        });
+        this.body.append(missSec);
+      }
+    }
+
     const issues = validateDocumentLayout(doc, s.elements, s.invoice, s.table);
     if (isMobile && issues.length === 0) {
       this.body.append(el('div', 'eis-alert ok mt-2', 'All preflight checks passed — document is ready for export.'));
@@ -392,15 +573,31 @@ export class RightInspector {
     if (issues.length > 0) {
       const vSec = el('div', isMobile ? 'mt-2' : 'eis-section-block mt-3');
       vSec.append(el('div', 'eis-field-label', `Preflight Checks (${issues.length})`));
-      issues.slice(0, 6).forEach(iss => {
-        const alert = el('div', `eis-alert ${iss.severity === 'error' ? 'warn' : 'info'}`);
+      const sevClassMap: Record<string, string> = {
+        critical: 'critical',
+        error: 'critical',
+        warning: 'warn',
+        caution: 'caution',
+        info: 'info',
+        notice: 'notice',
+        abnormal: 'abnormal',
+        ok: 'ok',
+      };
+      issues.slice(0, 12).forEach(iss => {
+        const cls = sevClassMap[iss.severity] ?? 'notice';
+        const alert = el('div', `eis-alert ${cls}`);
         const col = el('div');
         col.style.flex = '1';
-        col.append(el('div', '', iss.message));
+        col.style.minWidth = '0';
+        const msgRow = el('div', 'eis-preflight-msg', iss.message);
+        col.append(msgRow);
+        if (iss.suggestion) {
+          col.append(el('div', 'eis-preflight-sub', iss.suggestion));
+        }
         if (iss.fixAction) {
           col.append(btn('Fix', () => {
-            if (iss.fixAction === 'bump-dpi') {
-              this.store.mutate(w => { w.document.exportSettings.resolutionPreset = 300; w.document.exportSettings.dpi = 300; }, { scope: 'visual' });
+            if (iss.fixAction === 'bump-dpi' || iss.fixAction === 'cap-dpi') {
+              this.store.mutate(w => { w.document.exportSettings.resolutionPreset = 300; w.document.exportSettings.dpi = 300; }, { scope: 'document' });
               this.notify('Resolution set to 300 DPI');
             } else if (iss.fixAction === 'enable-columns') {
               this.store.mutate(w => {
@@ -413,10 +610,22 @@ export class RightInspector {
             } else if (iss.fixAction === 'show-bank') {
               this.store.mutate(w => { w.invoice.sections['swift-bic'].visible = true; w.invoice.sections['iban'].visible = true; }, { scope: 'data' });
               this.notify('Enabled SWIFT & IBAN sections');
+            } else if (iss.fixAction === 'fix-negative-items') {
+              this.store.mutate(w => {
+                w.invoice.items.forEach(it => {
+                  if (!Number.isFinite(it.quantity) || it.quantity < 0) it.quantity = 0;
+                  if (!Number.isFinite(it.price) || it.price < 0) it.price = 0;
+                });
+              }, { scope: 'data', recalc: true });
+              this.notify('Fixed invalid item values to 0');
             } else if (iss.fixAction === 'auto-fit') {
-              const ref = reflowLayoutToDocument(this.store.state.elements, this.store.state.document, this.store.state.document, this.store.state.table, true);
-              this.store.replaceDocument(ref.document, ref.elements, ref.table);
-              this.notify('Auto-fitted elements inside margins');
+              const fixed = fixElementsToSafeZone(
+                this.store.state.elements,
+                this.store.state.document,
+                iss.elementId,
+              );
+              this.store.replaceDocument(this.store.state.document, fixed, this.store.state.table);
+              this.notify(iss.elementId ? 'Moved block into safe margin zone' : 'Auto-fitted elements inside safe zone');
             }
             this.render();
           }, { className: 'eis-btn-xs mt-1' }));
@@ -472,7 +681,14 @@ export class RightInspector {
   private renderElementInspector(elem: CanvasElement): void {
     const unit = this.store.state.document.unit;
     const head = el('div', 'eis-insp-head');
-    head.append(el('h3', '', elem.name), el('span', 'eis-badge-soft', elem.kind));
+    const pageTag = elem.targetPage !== undefined
+      ? `Page ${elem.targetPage + 1}`
+      : elem.pageMode === 'first'
+        ? 'Page 1'
+        : elem.pageMode === 'last'
+          ? `Page ${Math.max(1, this.editor.pages.length)}`
+          : `All Pages (${this.editor.pages.length})`;
+    head.append(el('h3', '', `${pageTag} · ${elem.name}`), el('span', 'eis-badge-soft', elem.kind));
     this.body.append(head);
 
     const mutateEl = (fn: (target: CanvasElement) => void, key?: string, scope: 'visual' | 'document' = 'visual') => {
@@ -504,11 +720,27 @@ export class RightInspector {
       fieldWrap('Width', numInput(Number(mmToUnit(elem.w, unit).toFixed(2)), v => mutateEl(e => { e.w = Math.max(2, Number(unitToMm(v, unit).toFixed(2))); }, `${elem.id}.w`, 'document'), { min: 0.5 })),
       fieldWrap('Height', numInput(Number(mmToUnit(elem.h, unit).toFixed(2)), v => mutateEl(e => { e.h = Math.max(0.5, Number(unitToMm(v, unit).toFixed(2))); }, `${elem.id}.h`, 'document'), { min: 0.2 })),
       fieldWrap('Rotate (deg)', numInput(elem.rotation, v => mutateEl(e => { e.rotation = v % 360; }, `${elem.id}.r`), { min: -360, max: 360 })),
-      fieldWrap('Display On', selectInput<PageMode>(elem.pageMode, [
-        { value: 'all', label: 'All Pages' },
-        { value: 'first', label: 'First Page' },
-        { value: 'last', label: 'Last Page' },
-      ], v => mutateEl(e => { e.pageMode = v; }, undefined, 'document'))),
+      fieldWrap('Display On', selectInput<string>(
+        elem.targetPage !== undefined ? `page:${elem.targetPage}` : elem.pageMode,
+        [
+          { value: 'all', label: 'All Pages (Shared)' },
+          { value: 'first', label: 'First Page' },
+          { value: 'last', label: 'Last Page' },
+          ...Array.from({ length: Math.max(1, this.editor.pages.length) }, (_, idx) => ({
+            value: `page:${idx}`,
+            label: `Page ${idx + 1} Only`,
+          })),
+        ],
+        v => mutateEl(e => {
+          if (v.startsWith('page:')) {
+            e.targetPage = Number(v.slice(5));
+            e.pageMode = 'all';
+          } else {
+            delete e.targetPage;
+            e.pageMode = v as PageMode;
+          }
+        }, undefined, 'document'),
+      )),
     );
     pos.append(pg);
     this.body.append(pos, this.buildAlignGrid());
@@ -555,6 +787,35 @@ export class RightInspector {
           this.store.mutate(w => { w.invoice.business.logoSubtitle = v; }, { scope: 'visual', coalesceKey: 'b.ls' });
         }, 'Subtitle under logo title')),
       );
+      const lg = el('div', 'eis-grid-2 mt-2');
+      lg.append(
+        fieldWrap('Text Position', selectInput(elem.logoTextPosition ?? 'right', [
+          { value: 'right', label: 'Right side' },
+          { value: 'left', label: 'Left side' },
+          { value: 'top', label: 'Top (Upside)' },
+          { value: 'bottom', label: 'Bottom (Downside)' },
+        ], v => mutateEl(e => { e.logoTextPosition = v; }))),
+        fieldWrap('Shape Mask', selectInput(elem.logoShape ?? 'rounded', [
+          { value: 'rounded', label: 'Rounded' },
+          { value: 'rect', label: 'Square / Rect' },
+          { value: 'circle', label: 'Circle / Round' },
+          { value: 'star', label: 'Star' },
+          { value: 'hexagon', label: 'Hexagon' },
+        ], v => mutateEl(e => { e.logoShape = v; }))),
+        fieldWrap('Mark Size (mm)', numInput(elem.logoSizeMm ?? Number(Math.min(elem.h, 12.5).toFixed(1)), v => mutateEl(e => { e.logoSizeMm = Math.max(4, Math.min(80, v)); }), { min: 4, max: 80, step: 0.5 })),
+        fieldWrap('Zoom in Shape (%)', numInput(Math.round((elem.logoZoom ?? 1) * 100), v => mutateEl(e => { e.logoZoom = Math.max(0.5, Math.min(2.5, v / 100)); }), { min: 50, max: 250, step: 5 })),
+        fieldWrap('Text Gap (mm)', numInput(elem.logoTextGapMm ?? (this.store.state.invoice.business.logoSubtitle?.trim() ? 2.4 : 1.2), v => mutateEl(e => { e.logoTextGapMm = Math.max(0, Math.min(20, v)); }), { min: 0, max: 20, step: 0.2 })),
+      );
+      const zoomRange = el('input', 'eis-range mt-1');
+      zoomRange.type = 'range';
+      zoomRange.min = '50';
+      zoomRange.max = '250';
+      zoomRange.step = '5';
+      zoomRange.value = String(Math.round((elem.logoZoom ?? 1) * 100));
+      zoomRange.addEventListener('input', () => {
+        mutateEl(e => { e.logoZoom = Number(zoomRange.value) / 100; }, 'logo.zoom');
+      });
+      s.append(lg, zoomRange);
       this.body.append(s);
     }
     if (elem.kind === 'image' || elem.kind === 'logo') {
@@ -718,7 +979,7 @@ export class RightInspector {
     }
 
     // Typography → Font Drawer
-    if (['text', 'heading', 'section', 'totals', 'info-box', 'badge', 'watermark', 'signature'].includes(elem.kind)) {
+    if (['text', 'heading', 'section', 'totals', 'info-box', 'badge', 'watermark', 'signature', 'logo'].includes(elem.kind)) {
       const ty = el('div', 'eis-section-block mt-2');
       ty.append(el('div', 'eis-field-label', 'Typography'));
       const curFam = fontManager.extractPrimaryFamily(elem.style.text.fontFamily);
@@ -905,13 +1166,27 @@ export class RightInspector {
 
     const altChk = el('input'); altChk.type = 'checkbox'; altChk.checked = st.useAltRows;
     altChk.addEventListener('change', () => this.store.mutate(w => { w.table.style.useAltRows = altChk.checked; }, { scope: 'visual' }));
+    const altRowWrap = el('div', 'eis-spread');
     const altLbl = el('label', 'eis-check-row'); altLbl.append(altChk, el('span', '', 'Alternating row striping'));
+    const altColorInp = el('input', 'eis-color-block');
+    altColorInp.type = 'color';
+    altColorInp.title = 'Alternating row stripe color';
+    altColorInp.style.width = '34px';
+    altColorInp.style.height = '22px';
+    altColorInp.value = st.altRowBg && st.altRowBg.startsWith('#') ? st.altRowBg : '#f8fafc';
+    altColorInp.addEventListener('input', () => {
+      this.store.mutate(w => {
+        w.table.style.useAltRows = true;
+        w.table.style.altRowBg = altColorInp.value;
+      }, { scope: 'visual', coalesceKey: 'tbl.altBg' });
+    });
+    altRowWrap.append(altLbl, altColorInp);
 
     const repChk = el('input'); repChk.type = 'checkbox'; repChk.checked = st.repeatHeader;
     repChk.addEventListener('change', () => this.store.mutate(w => { w.table.style.repeatHeader = repChk.checked; }, { scope: 'document' }));
     const repLbl = el('label', 'eis-check-row'); repLbl.append(repChk, el('span', '', 'Repeat header across pages'));
 
-    tSec.append(tg, lineSec, hdrUpperLbl, altLbl, repLbl);
+    tSec.append(tg, lineSec, hdrUpperLbl, altRowWrap, repLbl);
     this.body.append(tSec);
 
     // 2. Column Sizing & Reorder
@@ -991,16 +1266,80 @@ export class RightInspector {
       }, { scope, coalesceKey: key });
     };
 
-    const fontOptions = [
-      { value: '', label: 'Table Default' },
-      ...fontManager.getAllSelectableFonts().map(f => ({ value: f.cssFontFamily, label: f.family })),
-    ];
-    styleSec.append(
-      fieldWrap('Font Family', selectInput(activeCol.fontFamily ?? '', fontOptions, v => {
-        if (v) fontManager.ensureFontLoaded(fontManager.extractPrimaryFamily(v));
-        mutateCol(c => { c.fontFamily = v || undefined; }, `tc.ff.${activeCol.id}`, 'document');
-      })),
-    );
+    const colFam = activeCol.fontFamily ? fontManager.extractPrimaryFamily(activeCol.fontFamily) : '';
+    const colFontLabel = el('div', 'eis-field-label', 'Font Family');
+    const colDrawerToggle = el('button', 'font-drawer-trigger' + (this.fontDrawerOpen ? ' open' : ''));
+    colDrawerToggle.type = 'button';
+    const colFamPrev = el('span', '', colFam || 'Table Default');
+    if (activeCol.fontFamily) colFamPrev.style.fontFamily = activeCol.fontFamily;
+    colDrawerToggle.append(colFamPrev, el('span', 'eis-muted', this.fontDrawerOpen ? 'Close' : 'Font Drawer'));
+    colDrawerToggle.addEventListener('click', () => {
+      this.fontDrawerOpen = !this.fontDrawerOpen;
+      this.render();
+    });
+    styleSec.append(colFontLabel, colDrawerToggle);
+
+    if (this.fontDrawerOpen) {
+      const fd = el('div', 'font-drawer-panel mt-1');
+      const srch = textInput(this.fontSearch, v => { this.fontSearch = v; renderColFonts(); }, 'Search fonts...');
+      const catSel = selectInput<string>(
+        this.fontCategory,
+        [
+          { value: 'All', label: 'All Library Fonts' },
+          { value: 'Recent', label: 'Recently Used' },
+          ...FONT_CATEGORIES.map(c => ({ value: c, label: c })),
+        ],
+        v => { this.fontCategory = v as FontCategory | 'All' | 'Recent'; renderColFonts(); },
+      );
+      const listWrap = el('div', 'font-drawer-list');
+      const renderColFonts = () => {
+        listWrap.replaceChildren();
+        const defaultOpt = el('button', 'font-drawer-item' + (!activeCol.fontFamily ? ' active' : ''));
+        defaultOpt.type = 'button';
+        defaultOpt.append(el('span', '', 'Table Default'), el('small', 'eis-muted', 'Reset'));
+        defaultOpt.addEventListener('click', () => {
+          mutateCol(c => { c.fontFamily = undefined; }, `tc.ff.${activeCol.id}`, 'document');
+          this.fontDrawerOpen = false;
+          this.render();
+        });
+        listWrap.append(defaultOpt);
+
+        const allFonts = fontManager.getAllSelectableFonts();
+        const recent = fontManager.getRecent();
+        const q = this.fontSearch.trim().toLowerCase();
+        const filtered = allFonts.filter(f => {
+          if (this.fontCategory === 'Recent' && !recent.includes(f.family)) return false;
+          if (this.fontCategory !== 'All' && this.fontCategory !== 'Recent' && f.category !== this.fontCategory) return false;
+          if (q && !(`${f.family} ${f.category}`).toLowerCase().includes(q)) return false;
+          return true;
+        });
+        filtered.slice(0, 50).forEach(f => {
+          fontManager.ensureFontLoaded(f.family);
+          const item = el('button', 'font-drawer-item' + (colFam.toLowerCase() === f.family.toLowerCase() ? ' active' : ''));
+          item.type = 'button';
+          const nm = el('span', '', f.family);
+          nm.style.fontFamily = f.cssFontFamily;
+          item.append(nm, el('small', 'eis-muted', f.isUploaded ? 'Library' : f.category.split(' ')[0]!));
+          item.addEventListener('click', () => {
+            fontManager.ensureFontLoaded(f.family);
+            fontManager.markRecent(f.family);
+            mutateCol(c => { c.fontFamily = f.cssFontFamily; }, `tc.ff.${activeCol.id}`, 'document');
+            this.fontDrawerOpen = false;
+            this.render();
+          });
+          listWrap.append(item);
+        });
+      };
+      renderColFonts();
+      fd.append(
+        srch,
+        el('div', 'mt-1'),
+        catSel,
+        listWrap,
+        btn('Test in Font Studio', () => this.onOpenFontStudio(colFam || 'Inter'), { className: 'eis-btn-xs mt-1' }),
+      );
+      styleSec.append(fd);
+    }
 
     const cg = el('div', 'eis-grid-2 mt-1');
     const cColorInp = el('input', 'eis-color-block');

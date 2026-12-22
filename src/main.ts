@@ -1,9 +1,15 @@
 import './styles.css';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Copy,
   Grid3X3,
+  Infinity as InfinityIcon,
+  LayoutGrid,
   Magnet,
   Maximize2,
   Ruler,
@@ -29,6 +35,7 @@ import { fontManager } from './engine/fonts/fontManager.ts';
 import { assetCache } from './engine/storage/assetCache.ts';
 import { EditorController } from './engine/canvas/editorController.ts';
 import { printStudioDocument } from './engine/export/exportManager.ts';
+import { renderPageToCanvas } from './engine/canvas/renderer.ts';
 import { formatUnit } from './engine/document/paperSizes.ts';
 import { sanitizeFilename } from './utils/formatters.ts';
 import { createId, debounce } from './utils/id.ts';
@@ -37,12 +44,14 @@ import { LeftSidebar } from './components/LeftSidebar.ts';
 import { RightInspector } from './components/RightInspector.ts';
 import { PageManager } from './components/PageManager.ts';
 import { ResponsiveShell } from './components/ResponsiveShell.ts';
-import { btn, el } from './components/dom.ts';
+import { btn, el, lucideIcon } from './components/dom.ts';
 import { openDocumentSizeModal } from './components/modals/DocumentSizeModal.ts';
 import { openExportModal } from './components/modals/ExportModal.ts';
 import { openSaveChangesModal } from './components/modals/SaveModal.ts';
 import { openConfirmDialog } from './components/modals/CustomDialog.ts';
 import { openSignatureStudio } from './components/modals/SignatureModal.ts';
+import { attachPanelResizers } from './components/panelResizers.ts';
+import { ToolPalette } from './components/ToolPalette.ts';
 import type { StudioWorkspace, TemplateDocument } from './types/template.ts';
 
 const root = document.querySelector<HTMLElement>('#app');
@@ -207,7 +216,125 @@ const sbSize = el('span', 'eis-num', '');
 const sbCursor = el('span', 'eis-num', '0.0, 0.0 mm');
 const sbStats = el('span', 'eis-num', '');
 const sbEngine = el('span', 'eis-engine-badge', 'Decimal-Exact Engine');
-const pagerLabel = el('span', 'eis-num eis-pager-label', '1 / 1');
+const pagerLabel = el('button', 'eis-num eis-pager-label', '1 / 1');
+pagerLabel.type = 'button';
+pagerLabel.title = 'Click to cycle: Single Page → [Pages] → [∞ Infinity Canvas]';
+
+type PageViewMode = 'single' | 'pages' | 'infinity';
+let pageViewMode: PageViewMode = 'single';
+let allPagesDir: 'row' | 'row-reverse' | 'column' | 'column-reverse' = 'row';
+const allPagesOverlay = el('div', 'eis-all-pages-overlay hidden no-print');
+const allPagesBar = el('div', 'eis-all-pages-bar');
+const allPagesGrid = el('div', 'eis-all-pages-grid');
+allPagesOverlay.append(allPagesBar, allPagesGrid);
+canvasArea.append(allPagesOverlay);
+
+// Compact top direction bar shown directly over the REAL live Infinity Canvas
+const infinityTopBar = el('div', 'eis-infinity-topbar hidden no-print');
+canvasArea.append(infinityTopBar);
+
+const updatePagerLabel = (activeArg?: number, totalArg?: number) => {
+  const active = activeArg ?? editor.viewport.activePage;
+  const total = Math.max(1, totalArg ?? editor.pages.length);
+  if (pageViewMode === 'single') {
+    pagerLabel.textContent = `${active + 1} / ${total}`;
+  } else if (pageViewMode === 'pages') {
+    pagerLabel.replaceChildren(lucideIcon(LayoutGrid, 13), el('span', '', ` ${total}`));
+  } else {
+    pagerLabel.replaceChildren(lucideIcon(InfinityIcon, 14), el('span', '', ` ${total}`));
+  }
+};
+
+const buildDirectionControls = (container: HTMLElement) => {
+  container.replaceChildren();
+  const dirBtn = (d: typeof allPagesDir, ic: typeof ArrowRight, tip: string) =>
+    btn('', () => {
+      allPagesDir = d;
+      editor.setInfinityDir(d);
+      allPagesGrid.style.flexDirection = d;
+      renderAllPagesOverlay();
+    }, { icon: ic, className: 'eis-icon-btn' + (allPagesDir === d ? ' active' : ''), title: tip, size: 14 });
+
+  const modeBtn = (m: PageViewMode, ic: typeof LayoutGrid, tip: string) =>
+    btn('', () => {
+      pageViewMode = m;
+      editor.setPageViewMode(m === 'infinity' ? 'infinity' : 'single');
+      renderAllPagesOverlay();
+    }, { icon: ic, className: 'eis-icon-btn' + (pageViewMode === m ? ' active' : ''), title: tip, size: 14 });
+
+  container.append(
+    dirBtn('row', ArrowRight, 'Flow right'),
+    dirBtn('row-reverse', ArrowLeft, 'Flow left'),
+    dirBtn('column', ArrowDown, 'Flow down'),
+    dirBtn('column-reverse', ArrowUp, 'Flow up'),
+    el('span', 'eis-vdiv'),
+    modeBtn('pages', LayoutGrid, 'Pages grid'),
+    modeBtn('infinity', InfinityIcon, 'Live infinity canvas'),
+    btn('1/1', () => {
+      pageViewMode = 'single';
+      editor.setPageViewMode('single');
+      renderAllPagesOverlay();
+    }, { className: 'eis-btn-xs', title: 'Back to single page' }),
+  );
+};
+
+const renderAllPagesOverlay = () => {
+  updatePagerLabel();
+  if (pageViewMode === 'single') {
+    allPagesOverlay.classList.add('hidden');
+    infinityTopBar.classList.add('hidden');
+    return;
+  }
+  if (pageViewMode === 'infinity') {
+    // REAL editable canvas — hide overlay, show sleek top direction bar only!
+    allPagesOverlay.classList.add('hidden');
+    infinityTopBar.classList.remove('hidden');
+    buildDirectionControls(infinityTopBar);
+    return;
+  }
+
+  // Pages grid overview mode
+  infinityTopBar.classList.add('hidden');
+  allPagesOverlay.classList.remove('hidden');
+  buildDirectionControls(allPagesBar);
+
+  allPagesGrid.replaceChildren();
+  allPagesGrid.style.flexDirection = allPagesDir;
+  const s = store.state;
+  const total = Math.max(1, editor.pages.length);
+  const scale = s.document.widthMm > 260 ? 1.25 : 1.6;
+
+  for (let i = 0; i < total; i++) {
+    const card = el('div', 'eis-all-page-card' + (i === editor.viewport.activePage ? ' active' : ''));
+    const cvs = document.createElement('canvas');
+    cvs.width = Math.max(120, Math.round(s.document.widthMm * scale));
+    cvs.height = Math.max(120, Math.round(s.document.heightMm * scale));
+    const ctx = cvs.getContext('2d');
+    if (ctx) {
+      renderPageToCanvas(ctx, s.document, s.elements, s.invoice, s.table, store.calculation, s.brand, {
+        pxPerMm: scale,
+        pagePlan: editor.pages[i]!,
+        showGuides: false,
+        showSelection: false,
+      });
+    }
+    card.append(cvs, el('div', 'eis-all-page-cap', `${i + 1} / ${total}`));
+    card.addEventListener('click', () => {
+      editor.setPage(i);
+      pageViewMode = 'single';
+      editor.setPageViewMode('single');
+      renderAllPagesOverlay();
+      notify(`Switched to Page ${i + 1}`);
+    });
+    allPagesGrid.append(card);
+  }
+};
+
+pagerLabel.addEventListener('click', () => {
+  pageViewMode = pageViewMode === 'single' ? 'pages' : pageViewMode === 'pages' ? 'infinity' : 'single';
+  editor.setPageViewMode(pageViewMode === 'infinity' ? 'infinity' : 'single');
+  renderAllPagesOverlay();
+});
 
 let responsive: ResponsiveShell | null = null;
 
@@ -247,10 +374,12 @@ const sidebar = new LeftSidebar(
 );
 workspace.append(centerCol);
 
+let inspectorRef: RightInspector | null = null;
 const editor = new EditorController(canvasArea, store, {
   onPageChange: (active, total) => {
-    pagerLabel.textContent = `${active + 1} / ${total}`;
+    updatePagerLabel(active, total);
     sbPage.textContent = `Page ${active + 1} of ${total}`;
+    inspectorRef?.render();
   },
   onZoomChange: zoom => topBar.setZoom(zoom),
   onCursorMove: (mx, my) => {
@@ -358,6 +487,17 @@ const inspector = new RightInspector(
     }
   },
 );
+
+inspectorRef = inspector;
+const toolPalette = new ToolPalette(centerCol, store, editor, notify, () => {
+  editor.requestRender();
+  inspector.render();
+  pageManager.render();
+});
+void toolPalette;
+attachPanelResizers(() => {
+  editor.requestRender();
+});
 
 responsive = new ResponsiveShell(root, workspace, {
   onSelectTab: tab => {
@@ -479,9 +619,18 @@ const debouncedPersist = debounce(() => {
 }, 1200);
 
 store.subscribe((_state, scope) => {
+  updatePagerLabel();
   refreshChrome();
   if (scope === 'selection' || scope === 'document') {
-    inspector.render();
+    const active = document.activeElement as HTMLElement | null;
+    const typingInInspector =
+      scope === 'document' &&
+      Boolean(active && inspector.root.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT'));
+    if (!typingInInspector) {
+      inspector.render();
+    } else {
+      inspector.refreshSummary();
+    }
   } else if (scope === 'calc' || scope === 'data') {
     inspector.refreshSummary();
   }

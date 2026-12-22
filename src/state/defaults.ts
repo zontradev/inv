@@ -21,6 +21,9 @@ export const BRAND_PALETTES: BrandPalette[] = [
   { id: 'bronze', name: 'Architectural Warm', primary: '#292524', secondary: '#57534e', accent: '#92400e', surface: '#fafaf9', border: '#e7e5e4', text: '#1c1917', muted: '#78716c' },
   { id: 'teal', name: 'Nordic Teal', primary: '#134e4a', secondary: '#115e59', accent: '#0d9488', surface: '#f0fdfa', border: '#ccfbf1', text: '#0f172a', muted: '#64748b' },
   { id: 'burgundy', name: 'Advisory Reserve', primary: '#3f1d2b', secondary: '#6b2c43', accent: '#881337', surface: '#fff1f2', border: '#ffe4e6', text: '#1f2937', muted: '#6b7280' },
+  { id: 'obsidian-gold', name: 'Obsidian Gold', primary: '#e2c799', secondary: '#2f2f2f', accent: '#d4b47c', surface: '#2a2a2a', border: '#464137', text: '#f4efe6', muted: '#c2b9a7' },
+  { id: 'royal-lavender', name: 'Royal Lavender', primary: '#322d3a', secondary: '#9d6fb5', accent: '#9d6fb5', surface: '#f5eff8', border: '#e2d4ea', text: '#24202b', muted: '#6e6378' },
+  { id: 'crimson-velocity', name: 'Crimson Velocity', primary: '#18181b', secondary: '#dc2626', accent: '#dc2626', surface: '#fef2f2', border: '#fecaca', text: '#18181b', muted: '#52525b' },
 ];
 
 export const FONT_PAIRINGS: FontPairing[] = [

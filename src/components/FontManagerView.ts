@@ -6,6 +6,60 @@ import { fontManager } from '../engine/fonts/fontManager.ts';
 import { deleteApprovedFont, saveApprovedFont } from '../engine/storage/indexedDb.ts';
 import { createId } from '../utils/id.ts';
 import { btn, el, fieldWrap, lucideIcon, numInput, selectInput, textArea, textInput } from './dom.ts';
+import { openConfirmDialog } from './modals/CustomDialog.ts';
+
+function isRiskyDefaultFont(family: string, category?: string): string | null {
+  const lower = `${family} ${category ?? ''}`.toLowerCase();
+  if (/cursive|handwrit|script|brush|calligraph|homemade|apple|pacifico|lobster|dancing|creep|horror|glitch|graffiti|comic|chiller|jokerman|papyrus|tattoo|display/.test(lower)) {
+    return `"${family}" is a decorative, cursive, or expressive font. Setting it as the default across all invoice text, tables, and totals may hurt readability on business documents.`;
+  }
+  return null;
+}
+
+function parseGoogleOrEmbedInput(raw: string): { family: string; cssUrl: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Case 1: Full <link href="..."> embed snippet
+  const hrefMatch = trimmed.match(/href\s*=\s*["']([^"']+)["']/i);
+  const urlCandidate = hrefMatch ? hrefMatch[1]! : trimmed;
+
+  // Case 2: Direct URL (https://fonts.googleapis.com/... or https://...)
+  if (/^https?:\/\//i.test(urlCandidate)) {
+    try {
+      const u = new URL(urlCandidate);
+      const famParam = u.searchParams.get('family') || '';
+      const cleanFam = (famParam.split(':')[0] || '').replace(/\+/g, ' ').trim();
+      return {
+        family: cleanFam || 'Custom Web Font',
+        cssUrl: u.toString(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Case 3: Plain Google Font family name (e.g. "Plus Jakarta Sans" or "Hind Siliguri")
+  if (/^[a-zA-Z0-9\s\-_]+$/.test(trimmed)) {
+    const family = trimmed.replace(/\s+/g, ' ');
+    const encoded = encodeURIComponent(family).replace(/%20/g, '+');
+    return {
+      family,
+      cssUrl: `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;500;600;700&display=swap`,
+    };
+  }
+  return null;
+}
+
+function loadWebFontStylesheet(cssUrl: string): void {
+  const existing = document.querySelector(`link[data-eis-web-font="${CSS.escape(cssUrl)}"]`);
+  if (existing) return;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = cssUrl;
+  link.dataset.eisWebFont = cssUrl;
+  document.head.append(link);
+}
 
 type FontTab = 'default' | 'uploaded' | 'testing' | 'library';
 
@@ -109,7 +163,17 @@ export class FontManagerView {
         const actions = el('div', 'eis-inline-row mt-1');
         actions.append(
           btn('Test in Studio', () => this.openTestingWith(font.family), { icon: Type, className: 'eis-btn-xs' }),
-          btn(isActive ? 'Active' : 'Use as Default', () => {
+          btn(isActive ? 'Active' : 'Use as Default', async () => {
+            const warning = isRiskyDefaultFont(font.family, font.category);
+            if (warning) {
+              const ok = await openConfirmDialog({
+                title: 'Use Expressive Font as Default?',
+                message: `${warning}\n\nCancel to keep your current default, or continue to apply it anyway.`,
+                confirmLabel: 'Make Default Anyway',
+                cancelLabel: 'Cancel',
+              });
+              if (!ok) return;
+            }
             fontManager.ensureFontLoaded(font.family);
             fontManager.markRecent(font.family);
             this.onApplyDefaultFont(font.family, font.cssFontFamily);
@@ -166,6 +230,57 @@ export class FontManagerView {
       fileInp,
     );
     body.append(info, fieldWrap('Language Coverage Check', langSel), dz);
+
+    // Google Fonts / Web Embed loader (free/OFL Google Fonts or user's own licensed embed URL)
+    const gfCard = el('div', 'eis-mini-card mt-3');
+    gfCard.append(
+      el('strong', '', 'Add Google Font / Web Embed'),
+      el('p', 'eis-muted mt-1', 'Paste a Google Fonts family name (e.g. "Syne"), a CSS URL, or a <link> embed snippet. Use only free/OFL fonts unless you supply your own licensed embed code.'),
+    );
+    let embedVal = '';
+    const embedInput = textArea('', v => { embedVal = v; }, 2, 'e.g. Syne  OR  <link href="https://fonts.googleapis.com/css2?family=..." rel="stylesheet">');
+    gfCard.append(
+      embedInput,
+      btn('Load & Add to Library', async () => {
+        const parsed = parseGoogleOrEmbedInput(embedVal);
+        if (!parsed) {
+          this.notify('Enter a valid Google Font name, URL, or <link> embed snippet.');
+          return;
+        }
+        loadWebFontStylesheet(parsed.cssUrl);
+        const rec: StoredFontRecord = {
+          id: createId('fnt-gf'),
+          family: parsed.family,
+          styleName: 'Regular',
+          format: 'WOFF2',
+          sizeBytes: 0,
+          buffer: new ArrayBuffer(0),
+          validation: {
+            ok: true,
+            format: 'WOFF2',
+            signatureHex: 'WEB-EMBED',
+            sizeBytes: 0,
+            familyName: parsed.family,
+            styleName: 'Regular',
+            glyphCount: 0,
+            hasLatin: true,
+            hasCurrency: true,
+            hasBangla: /bengali|bangla|siliguri/i.test(parsed.family),
+            warnings: ['Loaded via web embed URL — requires internet for initial fetch.'],
+            errors: [],
+          },
+          uploadedAt: Date.now(),
+          approved: true,
+        };
+        fontManager.stageUploadedFont(rec);
+        fontManager.approveFontToLibrary(rec.id);
+        fontManager.markRecent(parsed.family);
+        await saveApprovedFont(rec);
+        this.notify(`Loaded & added "${parsed.family}" to Font Library`);
+        this.onRerender();
+      }, { icon: Plus, className: 'eis-btn-primary eis-btn-sm mt-2' }),
+    );
+    body.append(gfCard);
 
     const staged = fontManager.getStagedFonts();
     if (staged.length > 0) {
@@ -295,6 +410,21 @@ export class FontManagerView {
         const row = el('div', 'eis-inline-row mt-1');
         row.append(
           btn('Test', () => this.openTestingWith(rec.family), { icon: Type, className: 'eis-btn-xs' }),
+          btn('Use as Default', async () => {
+            const warning = isRiskyDefaultFont(rec.family, 'Custom Upload');
+            const ok = await openConfirmDialog({
+              title: 'Set Custom Font as Default?',
+              message: `${warning ?? `Setting "${rec.family}" as default will apply it across all invoice elements.`}\n\nMake sure you have a valid license for commercial/PDF embedding.`,
+              confirmLabel: 'Make Default Anyway',
+              cancelLabel: 'Cancel',
+            });
+            if (!ok) return;
+            const cssFam = `"${rec.family}", system-ui, sans-serif`;
+            fontManager.ensureFontLoaded(rec.family);
+            fontManager.markRecent(rec.family);
+            this.onApplyDefaultFont(rec.family, cssFam);
+            this.onRerender();
+          }, { className: 'eis-btn-xs' }),
           btn('Remove', async () => {
             fontManager.removeApprovedFont(rec.id);
             await deleteApprovedFont(rec.id);

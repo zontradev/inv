@@ -6,7 +6,11 @@ export type TemplateCategory =
   | 'Compact Billing'
   | 'Small Business'
   | 'Professional Business'
-  | 'Enterprise & International';
+  | 'Enterprise & International'
+  | 'Order Books'
+  | 'Retail Order Sheets'
+  | 'Wholesale & Field'
+  | 'Warehouse & Dispatch';
 
 export interface BrandPalette {
   id: string;

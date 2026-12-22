@@ -191,11 +191,27 @@ export function validateDocumentLayout(
   const issues: LayoutIssue[] = [];
   const plan = computeExportPlan(doc, doc.exportSettings);
 
+  const totalPixels = plan.widthPx * plan.heightPx;
   if (plan.capped && plan.capReason) {
     issues.push({
-      severity: 'warning',
+      severity: 'critical',
       message: `Export resolution auto-capped to ${plan.effectiveDpi} DPI`,
       suggestion: plan.capReason,
+      fixAction: 'cap-dpi',
+    });
+  } else if (doc.exportSettings.dpi > 480 || totalPixels > 45_000_000) {
+    issues.push({
+      severity: 'critical',
+      message: `Very high resolution (${plan.effectiveDpi} DPI · ${(totalPixels / 1_000_000).toFixed(1)} MP) may stutter UI`,
+      suggestion: 'Lower to 300 DPI for smooth editing and fast, crisp print export.',
+      fixAction: 'cap-dpi',
+    });
+  } else if (plan.effectiveDpi > 300) {
+    issues.push({
+      severity: 'caution',
+      message: `High resolution (${plan.effectiveDpi} DPI) increases export time & memory`,
+      suggestion: '300 DPI is recommended for standard print invoices.',
+      fixAction: 'bump-dpi',
     });
   } else if (plan.effectiveDpi < 150 && doc.exportSettings.format === 'pdf') {
     issues.push({
@@ -203,6 +219,28 @@ export function validateDocumentLayout(
       message: `Low export resolution (${plan.effectiveDpi} DPI)`,
       suggestion: 'Choose 200–300 DPI for sharp corporate printing.',
       fixAction: 'bump-dpi',
+    });
+  }
+
+  if (elements.length > 120) {
+    issues.push({
+      severity: 'critical',
+      message: `Excessive element count (${elements.length} blocks)`,
+      suggestion: 'Remove or group unused elements to prevent canvas stutter.',
+    });
+  } else if (elements.length > 65) {
+    issues.push({
+      severity: 'caution',
+      message: `Large canvas (${elements.length} blocks)`,
+      suggestion: 'Keep layouts lean for fastest rendering and PDF export.',
+    });
+  }
+
+  if (invoice.items.length > 300) {
+    issues.push({
+      severity: 'abnormal',
+      message: `Heavy invoice table (${invoice.items.length} line items)`,
+      suggestion: 'Multi-page PDF generation may take several seconds.',
     });
   }
 
@@ -262,9 +300,10 @@ export function validateDocumentLayout(
 
   if (invoice.items.some(it => !Number.isFinite(it.quantity) || it.quantity < 0 || !Number.isFinite(it.price) || it.price < 0)) {
     issues.push({
-      severity: 'error',
+      severity: 'critical',
       message: 'One or more line items contain invalid negative/NaN values',
-      suggestion: 'Check quantities and prices in Data -> Items.',
+      suggestion: 'Clamp invalid values to 0 or edit them in Data -> Items.',
+      fixAction: 'fix-negative-items',
     });
   }
 
@@ -275,7 +314,7 @@ export function validateDocumentLayout(
 
     if (el.x < -1 || el.y < -1 || el.x + el.w > doc.widthMm + 1 || el.y + el.h > doc.heightMm + 1) {
       issues.push({
-        severity: 'warning',
+        severity: el.x + el.w < 2 || el.y + el.h < 2 || el.x > doc.widthMm - 2 || el.y > doc.heightMm - 2 ? 'critical' : 'warning',
         elementId: el.id,
         message: `"${el.name}" extends outside the page edge`,
         suggestion: 'Move it inside the page or run Auto-Fit inside margins.',
@@ -318,10 +357,78 @@ export function validateDocumentLayout(
           elementId: a.id,
           message: `"${a.name}" overlaps "${b.name}"`,
           suggestion: 'Drag one block away or run Auto-Tidy layout.',
+          fixAction: 'auto-fit',
         });
       }
     }
   }
 
   return issues;
+}
+
+/**
+ * Safely pulls out-of-bounds elements back inside printable safe margins
+ * and resolves pairwise vertical overlaps between primary content blocks.
+ */
+export function fixElementsToSafeZone(
+  elements: CanvasElement[],
+  doc: DocumentConfig,
+  targetElementId?: string,
+): CanvasElement[] {
+  const safeLeft = doc.margins.left;
+  const safeTop = doc.margins.top;
+  const safeW = Math.max(20, doc.widthMm - doc.margins.left - doc.margins.right);
+  const safeH = Math.max(20, doc.heightMm - doc.margins.top - doc.margins.bottom);
+  const safeRight = safeLeft + safeW;
+  const safeBottom = safeTop + safeH;
+
+  const next = elements.map(e => structuredClone(e));
+
+  for (const el of next) {
+    if (!el.visible || el.kind === 'watermark') continue;
+    const isFullBleedDecor = (el.kind === 'rect' || el.kind === 'line' || el.kind === 'divider') && (el.x <= 0.5 || el.y <= 0.5);
+    if (isFullBleedDecor) continue;
+    if (targetElementId && el.id !== targetElementId) continue;
+
+    // For a table or wide block, fit width to safe zone cleanly
+    if (el.w > safeW) el.w = Number(safeW.toFixed(2));
+    if (el.h > safeH) el.h = Number(safeH.toFixed(2));
+
+    if (el.x < safeLeft) el.x = Number(safeLeft.toFixed(2));
+    if (el.y < safeTop) el.y = Number(safeTop.toFixed(2));
+    if (el.x + el.w > safeRight) el.x = Number(Math.max(safeLeft, safeRight - el.w).toFixed(2));
+    if (el.y + el.h > safeBottom) el.y = Number(Math.max(safeTop, safeBottom - el.h).toFixed(2));
+  }
+
+  // Resolve vertical overlaps among key content blocks cleanly (top-to-bottom)
+  const contentEls = next
+    .filter(e => e.visible && ['table', 'totals', 'section', 'signature', 'qr'].includes(e.kind) && e.w > 4 && e.h > 4)
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+
+  const gap = 3.5;
+  for (let i = 0; i < contentEls.length; i++) {
+    for (let j = i + 1; j < contentEls.length; j++) {
+      const a = contentEls[i]!;
+      const b = contentEls[j]!;
+      if (a.pageMode !== 'all' && b.pageMode !== 'all' && a.pageMode !== b.pageMode) continue;
+      const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      if (ox > 2.5 && oy > 2.5) {
+        if (a.kind === 'table' && a.h > 28) {
+          // Shrink table slightly so lower blocks don't get pushed off-page
+          const shrink = Math.min(oy + gap, a.h - 24);
+          a.h = Number((a.h - shrink).toFixed(2));
+        }
+        const newBy = a.y + a.h + gap;
+        if (newBy + b.h <= safeBottom) {
+          b.y = Number(newBy.toFixed(2));
+        } else {
+          // Clamp b cleanly inside bottom safe zone
+          b.y = Number(Math.max(safeTop, safeBottom - b.h).toFixed(2));
+        }
+      }
+    }
+  }
+
+  return next;
 }
